@@ -6,7 +6,7 @@
 
 ## Anggota Kelompok
 
-| No. | Nama | NIM |
+| No. | Nama | NRP |
 |---:|---|---:|
 | 1 | Aras Rizky Ananta | 5027221053 |
 | 2 | Muhammad Khosyi Syebab | 5027241089 |
@@ -60,7 +60,7 @@ flowchart LR
 
 Pipeline memproses record satu per satu. Gambar dicatat dan di-hash terlebih dahulu sebelum diteruskan ke tahap analisis. Hash disk image dihitung ulang setelah seluruh proses selesai.
 
-## Struktur Proyek
+## Struktur 
 
 ```text
 .
@@ -132,7 +132,7 @@ sha256sum test_data/baru.raw
 
 Ganti `<USERNAME_WINDOWS>` dengan nama user Windows yang sebenarnya.
 
-### Pemeriksaan instalasi
+### Checking
 
 ```bash
 python main.py check test_data/latihan.raw
@@ -169,7 +169,7 @@ Opsi utama:
 - `--report`: lokasi laporan HTML.
 - `--outliers-only`: hanya menjalankan uji stego pada outlier DenStream.
 
-### Membuka laporan HTML
+### Laporan HTML
 
 ```bash
 python main.py report --report output/report.html
@@ -189,7 +189,7 @@ python main.py verify --log output/custody.jsonl
 
 Verifikasi memastikan nomor urut, `prev_hash`, dan `entry_hash` seluruh entri masih konsisten.
 
-### Simulasi gangguan
+### Simulasi 
 
 ```bash
 python main.py simulate test_data/simulasi.raw
@@ -197,7 +197,7 @@ python main.py simulate test_data/simulasi.raw
 
 Simulasi memakai salinan sementara untuk menunjukkan bahwa perubahan pada log dan perubahan byte pada bukti dapat terdeteksi tanpa menyentuh bukti asli.
 
-### Peragaan Modul Extract
+### Modul Extract
 
 ```bash
 python main.py explain test_data/latihan.raw
@@ -221,7 +221,7 @@ Ekstraksi fitur satu atau beberapa gambar juga dapat dijalankan langsung:
 python -m modules.extract foto1.png foto2.png
 ```
 
-## Keluaran
+## Output
 
 ### `output/suspects.csv`
 
