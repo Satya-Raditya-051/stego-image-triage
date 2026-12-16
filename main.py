@@ -1,7 +1,7 @@
 """Stego Image Triage.
 
     python main.py                                   menu interaktif
-    python main.py run evidence.raw --examiner Nama  proses disk image
+    python main.py run evidence.raw --examiner Nama  proses modul 1-4
     python main.py verify                            periksa custody log
     python main.py simulate                          simulasi gangguan
     python main.py explain                           peragaan Modul 3
@@ -14,6 +14,7 @@ import sys
 
 DEFAULT_EVIDENCE = "test_data/evidence.raw"
 DEFAULT_LOG = "output/custody.jsonl"
+DEFAULT_SUSPECTS = "output/suspects.csv"
 
 
 def parse_args():
@@ -25,6 +26,7 @@ def parse_args():
     run.add_argument("evidence", help="disk image (.raw atau .E01)")
     run.add_argument("--log", default=DEFAULT_LOG)
     run.add_argument("--examiner", default=getpass.getuser())
+    run.add_argument("--suspects", default=DEFAULT_SUSPECTS)
 
     verify = commands.add_parser("verify", help="periksa custody log")
     verify.add_argument("--log", default=DEFAULT_LOG)
@@ -55,7 +57,7 @@ def main():
             return menu(DEFAULT_EVIDENCE, DEFAULT_LOG)
         banner()
         if args.command == "run":
-            return screens.run(args.evidence, args.log, args.examiner)
+            return screens.run(args.evidence, args.log, args.examiner, args.suspects)
         if args.command == "verify":
             return screens.verify(args.log)
         if args.command == "explain":
