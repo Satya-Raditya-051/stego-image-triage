@@ -1,0 +1,223 @@
+"""Menulis report.html: satu file, tanpa internet, bisa langsung dibuka di browser."""
+
+import base64
+import io
+import json
+import os
+import warnings
+from datetime import datetime, timezone
+from html import escape
+
+from PIL import Image
+
+from modules.protect import verify_log
+
+from .ranking import is_finding, rank
+
+MAX_TIMELINE = 200
+
+STYLE = """
+:root{--accent:#1793D1;--ok:#2f7d3b;--bad:#b3261e;--warn:#8a5a00;--line:#d9dee3;--soft:#f5f7f9}
+*{box-sizing:border-box}
+body{margin:0 auto;max-width:1040px;padding:32px 20px 64px;color:#1c2126;background:#fff;
+ font:15px/1.55 system-ui,"Segoe UI",sans-serif}
+h1{margin:0;font-size:28px;color:var(--accent)} h2{margin:36px 0 12px;font-size:19px}
+h3{margin:0 0 6px;font-size:16px;overflow-wrap:anywhere} p{margin:6px 0} .dim{color:#5a6570}
+code,.hash{font-family:ui-monospace,Consolas,monospace;font-size:13px;overflow-wrap:anywhere}
+.facts{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:10px}
+.facts div{border:1px solid var(--line);border-radius:6px;padding:10px 12px}
+.facts b{display:block;font-size:24px}
+.card{display:flex;gap:16px;border:1px solid var(--line);border-radius:6px;padding:14px;
+ margin:12px 0;break-inside:avoid}
+.card img{width:150px;height:150px;object-fit:contain;background:var(--soft);flex:none}
+.card>div{min-width:0;flex:1}
+.tag{display:inline-block;border:1px solid;border-radius:4px;padding:0 7px;font-size:13px;
+ font-weight:600}
+.ok{color:var(--ok)} .bad{color:var(--bad)} .warn{color:var(--warn)}
+pre{margin:8px 0;padding:10px;background:var(--soft);border-left:3px solid var(--bad);
+ white-space:pre-wrap;overflow-wrap:anywhere;max-height:220px;overflow:auto;font-size:13px}
+.scroll{overflow-x:auto} table{border-collapse:collapse;width:100%;font-size:14px}
+th,td{text-align:left;vertical-align:top;padding:6px 10px;border-bottom:1px solid var(--line)}
+th{background:var(--soft)} td{overflow-wrap:anywhere} .nowrap{white-space:nowrap}
+summary{cursor:pointer;font-weight:600;margin-top:28px}
+@media(max-width:600px){.card{flex-direction:column}}
+@media print{pre{max-height:none}}
+"""
+
+
+def clean(value):
+    """Nama file dan pesan ditentukan pembuat bukti, jadi tidak boleh menjadi kode HTML."""
+    text = "-" if value is None or value == "" else str(value)
+    return escape("".join(c if c.isprintable() or c in "\n\t" else "\N{REPLACEMENT CHARACTER}"
+                          for c in text))
+
+
+def make_thumbnail(image_bytes):
+    """Gambar kecil dalam bentuk teks base64. None jika gambarnya tidak bisa dibuka."""
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", Image.DecompressionBombWarning)
+            with Image.open(io.BytesIO(image_bytes)) as image:
+                small = image.convert("RGB")
+        small.thumbnail((300, 300))
+        buffer = io.BytesIO()
+        small.save(buffer, "JPEG", quality=80)
+        return base64.b64encode(buffer.getvalue()).decode("ascii")
+    except Exception:  # gambar bukti bisa rusak dengan banyak cara; laporan tetap dibuat
+        return None
+
+
+def _run_entries(log_path, run_id):
+    """Entri awal dan akhir dari run ini. Laporan mengambil hash dari log, bukan dari RAM."""
+    entries = {}
+    with open(log_path, encoding="utf-8") as log_file:
+        for line in log_file:
+            entry = json.loads(line)
+            if entry.get("run_id") == run_id and entry["event"] != "image_hashed":
+                entries[entry["event"]] = entry
+    return entries["evidence_opened"], entries["evidence_verified"]
+
+
+def _number(value, form):
+    return "-" if value is None else format(value, form)
+
+
+def _reasons(record):
+    """Alasan gambar masuk laporan, dalam kalimat biasa."""
+    reasons = []
+    if record.get("message_text"):
+        reasons.append("pesan terbaca")
+    if record.get("rs_flag"):
+        reasons.append(f"RS memperkirakan {record['rs_rate']:.0%} LSB terisi")
+    if record.get("chi_square_flag"):
+        reasons.append(f"chi-square p = {record['chi_square_p_value']:.3f}")
+    if record.get("is_outlier"):
+        reasons.append("outlier DenStream")
+    return ", ".join(reasons)
+
+
+def _card(number, record):
+    """Satu temuan: gambar, lokasi, alasan, dan pesannya."""
+    thumbnail = record.get("thumbnail")
+    picture = (f'<img alt="Pratinjau temuan {number}" src="data:image/jpeg;base64,{thumbnail}">'
+               if thumbnail else "")
+    if record.get("message_text"):
+        tag = '<span class="tag bad">PESAN TERBACA</span>'
+        more = " Hanya bagian awal yang ditampilkan." if record.get("message_truncated") else ""
+        message = (f"<pre>{clean(record['message_text'])}</pre>"
+                   f'<p class="dim">Dibaca dengan {clean(record["message_tool"])}: '
+                   f"{clean(record['message_method'])}.{more}</p>")
+    else:
+        tag = '<span class="tag warn">INDIKASI</span>'
+        message = ('<p class="dim">Isi pesan tidak berhasil dibaca. Bisa karena dienkripsi, '
+                   "posisinya diacak, atau gambar ini salah tuduh.</p>")
+    mismatch = (' <span class="warn">Ekstensi tidak cocok dengan isi.</span>'
+                if record.get("extension_mismatch") else "")
+    return f"""<div class="card">{picture}<div>
+<h3>{number}. {clean(record['file_path'])}</h3>
+<p>{tag} {clean(_reasons(record))}</p>{message}
+<p>{clean(record.get('detected_format'))}, {record.get('size_bytes') or 0:,} byte,
+partisi {clean(record.get('partition'))}, inode {clean(record.get('inode'))}.{mismatch}</p>
+<p class="hash dim">SHA-256 {clean(record.get('sha256'))}</p></div></div>"""
+
+
+def _table(headers, rows):
+    """Tabel sederhana. Isi sel harus sudah berupa HTML yang aman."""
+    head = "".join(f"<th>{name}</th>" for name in headers)
+    body = "".join("<tr>" + "".join(f"<td>{cell}</td>" for cell in row) + "</tr>" for row in rows)
+    return f'<div class="scroll"><table><tr>{head}</tr>{body}</table></div>'
+
+
+def _timeline(findings, opened, verified):
+    """Waktu file temuan dan waktu pemeriksaan dalam satu urutan UTC."""
+    events = [(opened["time_utc"][:19].replace("T", " "), "Pemeriksaan dimulai, hash awal"),
+              (verified["time_utc"][:19].replace("T", " "), "Pemeriksaan selesai, hash akhir")]
+    for record in findings:
+        for field, label in (("crtime_utc", "dibuat"), ("mtime_utc", "terakhir diubah")):
+            if record.get(field):
+                events.append((record[field].replace(" UTC", ""),
+                               f"{record['file_path']} {label}"))
+    events.sort()
+    # Kejadian pemeriksaan ada di akhir urutan, jadi yang dipotong adalah yang tertua.
+    return events[-MAX_TIMELINE:], max(0, len(events) - MAX_TIMELINE)
+
+
+def write_report(records, report_path, log_path, run_id, outliers_only=False):
+    """Tulis laporan dari semua record (tanpa image_bytes) dan custody log."""
+    opened, verified = _run_entries(log_path, run_id)
+    log_check = verify_log(log_path)
+    findings = rank(record for record in records if is_finding(record))
+    readable = sum(bool(record.get("message_text")) for record in findings)
+    tested = sum(bool(record.get("stego_test_supported")) for record in records)
+    outliers = sum(bool(record.get("is_outlier")) for record in records)
+
+    if findings:
+        conclusion = (f"{len(findings)} dari {len(records)} gambar perlu diperiksa lebih lanjut. "
+                      f"Pesan terbaca pada {readable} gambar.")
+    else:
+        conclusion = f"Tidak ada indikasi pesan pada {tested} gambar yang diuji."
+    facts = "".join(f"<div><b>{value}</b>{label}</div>" for value, label in (
+        (len(records), "gambar ditemukan"), (tested, "diuji stego"), (outliers, "outlier"),
+        (len(findings), "temuan"), (readable, "pesan terbaca")))
+    unchanged = verified["unchanged"]
+    hashes = _table(("File bukti", "Ukuran", "SHA-256 sebelum", "SHA-256 sesudah"), [
+        (clean(before["name"]), f"{before['size_bytes']:,} byte",
+         f'<span class="hash">{before["sha256"]}</span>',
+         f'<span class="hash">{after["sha256"]}</span>')
+        for before, after in zip(opened["files"], verified["files"])])
+    log_status = ('<span class="ok">utuh</span>' if log_check.ok
+                  else f'<span class="bad">bermasalah: {clean(log_check.error)}</span>')
+
+    events, hidden = _timeline(findings, opened, verified)
+    timeline = _table(("Waktu (UTC)", "Kejadian"), [
+        (f'<span class="nowrap">{clean(time)}</span>', clean(text)) for time, text in events])
+    if hidden:
+        timeline += f'<p class="dim">{hidden} kejadian yang lebih lama tidak ditampilkan.</p>'
+
+    everything = _table(("File", "Format", "Klaster", "RS", "Chi² p", "Hasil"), [
+        (clean(record["file_path"]), clean(record["detected_format"]),
+         "outlier" if record.get("is_outlier") else "normal",
+         _number(record.get("rs_rate"), ".0%"),
+         _number(record.get("chi_square_p_value"), ".3f"),
+         '<b class="bad">temuan</b>' if is_finding(record)
+         else "tidak ada indikasi" if record.get("stego_test_supported")
+         else "tidak diuji: " + clean(record.get("stego_test_error") or "bukan outlier"))
+        for record in records])
+    mode = ("hanya outlier DenStream" if outliers_only
+            else "outlier DenStream, ditambah semua gambar lain sebagai pemeriksaan tambahan")
+    cards = "".join(_card(n, record) for n, record in enumerate(findings, 1)) or "<p>Tidak ada.</p>"
+    created = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
+
+    page = f"""<!DOCTYPE html>
+<html lang="id"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Laporan Stego Image Triage</title><style>{STYLE}</style></head><body>
+<h1>Laporan Stego Image Triage</h1>
+<p class="dim">Bukti <code>{clean(opened['evidence_path'])}</code><br>
+Pemeriksa {clean(opened['examiner'])}. Dibuat {created}. ID run <code>{clean(run_id)}</code></p>
+<h2>Kesimpulan</h2><p><b>{conclusion}</b></p>
+<div class="facts">{facts}</div>
+<h2>Temuan</h2>
+<p class="dim">Urutan: pesan yang terbaca, lalu perkiraan isi terbesar. "Indikasi" adalah hasil
+statistik dan belum membuktikan adanya pesan.</p>{cards}
+<h2>Keutuhan bukti</h2>
+<p><b class="{'ok' if unchanged else 'bad'}">Disk image
+{'tidak berubah' if unchanged else 'BERUBAH'} selama pemeriksaan.</b></p>{hashes}
+<p>Custody log {log_status}, {log_check.entries} entri.<br>
+Head hash <span class="hash">{clean(log_check.head_hash)}</span></p>
+<h2>Linimasa</h2>{timeline}
+<p class="dim">Disk FAT menyimpan jam lokal tanpa zona waktu, jadi waktunya bisa bergeser dari
+UTC.</p>
+<h2>Cara uji dan batasannya</h2><ul>
+<li>Gambar yang diuji: {mode}.</li>
+<li>Uji stego hanya untuk PNG, BMP, dan Netpbm. JPEG, GIF, TIFF, WEBP, dan ICO tidak diuji.</li>
+<li>Pesan yang sangat pendek dapat lolos dari uji statistik. File terhapus tidak diperiksa.</li>
+<li>Pesan hanya bisa dibaca jika tidak dienkripsi dan polanya dikenali.</li></ul>
+<details><summary>Semua gambar ({len(records)})</summary>{everything}</details>
+</body></html>
+"""
+    report_path = os.path.abspath(report_path)
+    os.makedirs(os.path.dirname(report_path), exist_ok=True)
+    with open(report_path, "w", encoding="utf-8", errors="replace") as file:
+        file.write(page)
+    return report_path

@@ -5,6 +5,7 @@
     python main.py verify                            periksa custody log
     python main.py simulate                          simulasi gangguan
     python main.py explain                           peragaan statistik tepi
+    python main.py report                            buka laporan terakhir di browser
     python main.py check                             cek library dan file bukti
 """
 
@@ -16,6 +17,7 @@ import sys
 DEFAULT_EVIDENCE = "test_data/latihan.raw"
 DEFAULT_LOG = "output/custody.jsonl"
 DEFAULT_SUSPECTS = "output/suspects.csv"
+DEFAULT_REPORT = "output/report.html"
 
 
 def parse_args():
@@ -30,6 +32,7 @@ def parse_args():
     run.add_argument("--log", default=DEFAULT_LOG)
     run.add_argument("--examiner", default=getpass.getuser())
     run.add_argument("--suspects", default=DEFAULT_SUSPECTS)
+    run.add_argument("--report", default=DEFAULT_REPORT)
     run.add_argument("--outliers-only", action="store_true",
                      help="uji stego hanya pada outlier DenStream")
 
@@ -41,6 +44,10 @@ def parse_args():
     explain = commands.add_parser("explain", help="peragaan statistik tepi (Modul 3)")
     explain.add_argument("evidence", nargs="?", default=DEFAULT_EVIDENCE)
     explain.add_argument("--image", help="path gambar di dalam disk image")
+
+    # report: buka laporan yang sudah ditulis oleh run.
+    report = commands.add_parser("report", help="buka laporan terakhir di browser")
+    report.add_argument("--report", default=DEFAULT_REPORT)
 
     # simulate dan check hanya membutuhkan path bukti, jadi dibuat bersamaan.
     for name, text in (("simulate", "simulasi gangguan"), ("check", "cek library dan file bukti")):
@@ -70,7 +77,9 @@ def main():
         banner()
         if args.command == "run":
             return screens.run(args.evidence, args.log, args.examiner, args.suspects,
-                               args.outliers_only)
+                               args.outliers_only, args.report)
+        if args.command == "report":
+            return screens.open_report(args.report)
         if args.command == "verify":
             return screens.verify(args.log)
         if args.command == "explain":

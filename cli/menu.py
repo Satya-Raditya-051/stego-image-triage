@@ -21,6 +21,8 @@ ITEMS = [
      "Log dipalsukan dan bukti diubah, memakai salinan"),
     ("Peragaan statistik tepi", "python main.py explain",
      "Dari grayscale dan Sobel sampai empat angka statistik"),
+    ("Buka laporan", "python main.py report",
+     "Tampilkan report.html terakhir di browser"),
     ("Keluar", "Ctrl+C", ""),
 ]
 
@@ -81,6 +83,9 @@ def menu(evidence, log_path):
             chosen = ask_file("Disk image", evidence)
             show_command("explain", chosen)
             explain(chosen)
+        elif choice == "5":
+            show_command("report")
+            screens.open_report("output/report.html")
         else:
             return 0
         console.print()

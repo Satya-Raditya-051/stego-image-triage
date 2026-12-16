@@ -1,4 +1,4 @@
-"""Menguji CLI bersama pipeline Modul 1-4, tanpa disk image sungguhan.
+"""Menguji CLI bersama pipeline Modul 1-5, tanpa disk image sungguhan.
 
 Jalankan dari root repo: python -m unittest cli.test_cli
 """
@@ -18,6 +18,7 @@ import main
 import pipeline
 from cli import screens
 from cli.theme import console
+from modules.report import message
 
 
 def make_records(count=12):
@@ -40,6 +41,10 @@ class CliTest(unittest.TestCase):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.path = lambda name: os.path.join(folder.name, name)
+        # zsteg diuji di test_report.py. Di sini dimatikan supaya cepat dan hasilnya tetap.
+        no_zsteg = patch.object(message, "find_zsteg", return_value=None)
+        no_zsteg.start()
+        self.addCleanup(no_zsteg.stop)
         with open(self.path("bukti.raw"), "wb") as file:
             file.write(b"bukti" * 1000)
 
@@ -54,7 +59,8 @@ class CliTest(unittest.TestCase):
 
     def run_evidence(self, *extra, **kwargs):
         return self.run_main("run", self.path("bukti.raw"), "--log", self.path("log.jsonl"),
-                             "--suspects", self.path("suspects.csv"), *extra, **kwargs)
+                             "--suspects", self.path("suspects.csv"),
+                             "--report", self.path("report.html"), *extra, **kwargs)
 
     def test_run_goes_through_all_modules(self):
         """Pemeriksaan lengkap harus berhasil, dan gambar yang berbeda menjadi outlier."""
@@ -88,6 +94,47 @@ class CliTest(unittest.TestCase):
             pipeline.run_pipeline(self.path("bukti.raw"), self.path("log.jsonl"), "penguji",
                                   on_stage=stages.append, suspects_path=self.path("s.csv"))
         self.assertLessEqual(set(stages), set(screens.STAGES))
+
+    def test_short_message_reaches_screen_csv_and_report(self):
+        """Pesan pendek lolos dari uji statistik, tetapi tetap harus dilaporkan."""
+        def records():
+            for record in make_records():
+                if record["inode"] == 3:
+                    pixels = np.array(Image.open(io.BytesIO(record["image_bytes"])))
+                    bits = np.unpackbits(np.frombuffer(b"=rahasia tim lawan\0", np.uint8))
+                    flat = pixels.reshape(-1)
+                    flat[:len(bits)] = (flat[:len(bits)] & 254) | bits
+                    buffer = io.BytesIO()
+                    Image.fromarray(pixels).save(buffer, "PNG")
+                    record["image_bytes"] = buffer.getvalue()
+                yield record
+
+        code, output = self.run_evidence(records=records)
+        self.assertEqual(code, 0, output)
+        self.assertIn("=rahasia tim lawan", output)
+        with open(self.path("suspects.csv"), encoding="utf-8-sig") as file:
+            first = next(csv.DictReader(file))
+        # Tanda kutip mencegah Excel menjalankan pesan sebagai rumus.
+        self.assertEqual((first["file_path"], first["message_text"]),
+                         ("/3.png", "'=rahasia tim lawan"))
+        with open(self.path("report.html"), encoding="utf-8") as file:
+            self.assertIn("=rahasia tim lawan", file.read())
+
+    def test_outputs_cannot_overwrite_evidence_or_each_other(self):
+        for target in ("bukti.raw", "log.jsonl", "suspects.csv"):
+            with self.subTest(target):
+                self.assertEqual(self.run_evidence("--report", self.path(target))[0], 1)
+        with open(self.path("bukti.raw"), "rb") as file:
+            self.assertEqual(file.read(), b"bukti" * 1000)
+
+    def test_open_report(self):
+        missing = self.run_main("report", "--report", self.path("tidak_ada.html"))
+        self.assertEqual(missing[0], 1)
+        self.run_evidence()
+        with patch.object(screens.subprocess, "run") as opened:
+            opened.return_value.stdout = "C:\\report.html"
+            self.assertEqual(self.run_main("report", "--report", self.path("report.html"))[0], 0)
+            opened.assert_called()
 
     def test_simulate_does_not_touch_real_output(self):
         """Simulasi tidak boleh menimpa hasil pemeriksaan asli."""

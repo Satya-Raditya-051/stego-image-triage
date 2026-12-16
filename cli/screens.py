@@ -5,6 +5,7 @@ import json
 import os
 import re
 import shutil
+import subprocess
 import sys
 import tempfile
 from collections import Counter
@@ -15,17 +16,20 @@ from rich.text import Text
 
 from modules.protect import CustodyLogError, EvidenceChangedError, ProtectSession, verify_log
 from modules.collect.collect import stream_images_from_disk
+from modules.report import MESSAGE_FIELDS, find_zsteg, is_finding, rank
 from pipeline import run_pipeline
 
 from .theme import ACCENT, BAD, LIGHT, OK, WARN, bar_chart, box, console, safe, short
 
 MAX_ROWS = 10  # batas baris tabel agar layar tidak penuh
+MAX_MESSAGE = 80  # huruf pesan yang ditampilkan di layar
 # Teks yang tampil di samping animasi untuk setiap tahap di pipeline.py.
 STAGES = {
     "hash_awal": "Menghitung hash awal bukti",
     "gambar": "Memproses gambar",
     "detect": "Mengelompokkan gambar",
     "hash_akhir": "Menghitung hash akhir bukti",
+    "laporan": "Menulis laporan",
 }
 # Arti detection_status dari Modul 4: (teks, warna)
 CLUSTER_STATUS = {
@@ -38,7 +42,7 @@ CLUSTER_STATUS = {
 DISPLAY_FIELDS = (
     "file_path", "detected_format", "extension_mismatch", "sha256", "features", "extract_error",
     "detection_status", "is_outlier", "stego_suspected", "stego_test_supported", "rs_rate",
-    "chi_square_p_value", "stego_test_error",
+    "chi_square_p_value", "stego_test_error", *MESSAGE_FIELDS,
 )
 
 
@@ -92,14 +96,15 @@ def feature_table(records):
 
 
 def suspect_table(suspects):
-    """Temuan utama, diurutkan dari perkiraan isi pesan terbesar."""
-    table = Table(title="Gambar dengan indikasi pesan tersembunyi", title_justify="left",
+    """Temuan utama: pesan terbaca dulu, lalu perkiraan isi terbesar."""
+    table = Table(title="Gambar yang perlu diperiksa lebih lanjut", title_justify="left",
                   title_style=f"bold {BAD}", border_style=BAD, header_style="bold")
     table.add_column("#", justify="right")
     table.add_column("File", overflow="fold")
     table.add_column("RS: LSB terisi", justify="right")
     table.add_column("Chi² p-value", justify="right")
     table.add_column("Dipilih oleh")
+    table.add_column("Pesan")
     table.add_column("SHA-256", style="dim")
     for rank, record in enumerate(suspects[:MAX_ROWS], start=1):
         # RS = perkiraan bagian LSB yang terisi. Chi-square mendekati 1 jika LSB tampak acak.
@@ -109,10 +114,31 @@ def suspect_table(suspects):
             "-" if rate is None else f"{rate:.0%}",
             "-" if p_value is None else f"{p_value:.3f}",
             "DenStream" if record["is_outlier"] else "uji tambahan",
+            Text("terbaca", style=BAD) if record["message_text"] else Text("-", style="dim"),
             short(record["sha256"]))
     console.print(table)
     if len(suspects) > MAX_ROWS:
         console.print(f"  … dan {len(suspects) - MAX_ROWS} gambar lain di suspects.csv", style="dim")
+
+
+def message_table(suspects):
+    """Isi pesan yang berhasil dibaca. Versi lebih panjang ada di report.html."""
+    readable = [record for record in suspects if record["message_text"]]
+    if not readable:
+        return
+    table = Table(title="Isi pesan yang terbaca", title_justify="left",
+                  title_style=f"bold {BAD}", border_style=BAD, header_style="bold")
+    table.add_column("File", overflow="fold")
+    table.add_column("Pesan", overflow="fold")
+    table.add_column("Cara baca", style="dim")
+    for record in readable[:MAX_ROWS]:
+        text = " ".join(record["message_text"].split())
+        table.add_row(Text(safe(record["file_path"]), style="bold"),
+                      Text(safe(text[:MAX_MESSAGE] + ("…" if len(text) > MAX_MESSAGE else ""))),
+                      Text(safe(record["message_method"])))
+    console.print(table)
+    if len(readable) > MAX_ROWS:
+        console.print(f"  … dan {len(readable) - MAX_ROWS} pesan lain di laporan", style="dim")
 
 
 def print_warnings(records, messages, outliers_only):
@@ -149,12 +175,15 @@ def summary(records, suspects, session):
         ("Protect", f"{session.images_hashed} hash SHA-256 dicatat di custody log"),
         ("Extract", f"{features} gambar diukur statistik tepinya"),
         ("Detect", f"{outliers} outlier, {tested} diuji chi² dan RS, "
-                   f"{len(suspects)} indikasi pesan"),
+                   f"{sum(bool(r['stego_suspected']) for r in records)} indikasi pesan"),
+        ("Report", f"{len(suspects)} temuan, "
+                   f"{sum(bool(r['message_text']) for r in suspects)} pesan terbaca"),
     ):
         console.print(Text.assemble(("✔ ", OK), (f"{name:<9}", f"bold {ACCENT}"), result))
 
 
-def run(evidence, log_path, examiner, suspects_path="output/suspects.csv", outliers_only=False):
+def run(evidence, log_path, examiner, suspects_path="output/suspects.csv", outliers_only=False,
+        report_path="output/report.html"):
     """Layar utama: jalankan pipeline, lalu tampilkan hasilnya."""
     console.print(Text.assemble(("Bukti      ", "dim"), safe(evidence)))
     console.print(Text.assemble(("Pemeriksa  ", "dim"), safe(examiner)))
@@ -176,7 +205,8 @@ def run(evidence, log_path, examiner, suspects_path="output/suspects.csv", outli
             with redirect_stdout(messages):
                 session = run_pipeline(evidence, log_path, examiner, on_stage, on_image,
                                        suspects_path=suspects_path,
-                                       outliers_only=outliers_only)
+                                       outliers_only=outliers_only,
+                                       report_path=report_path)
             error = None
         except EvidenceChangedError as err:
             error = ("BUKTI BERUBAH", str(err))
@@ -200,15 +230,18 @@ def run(evidence, log_path, examiner, suspects_path="output/suspects.csv", outli
         console.print("⚠ Tidak ada gambar ditemukan. Periksa isi dan format disk image.",
                       style=WARN)
 
-    # Peringkat: perkiraan isi pesan terbesar di urutan pertama.
-    suspects = sorted((record for record in records if record["stego_suspected"]),
-                      key=lambda record: -(record["rs_rate"] or 0))
+    # Peringkatnya sama dengan suspects.csv dan report.html.
+    suspects = rank(record for record in records if is_finding(record))
     console.print()
     summary(records, suspects, session)
     console.print()
     if suspects:
         suspect_table(suspects)
-        console.print("  Indikasi statistik, belum bukti pasti adanya pesan.", style="dim")
+        if any(not record["message_text"] for record in suspects):
+            console.print("  Tanpa pesan terbaca, temuan masih berupa indikasi statistik.",
+                          style="dim")
+        console.print()
+        message_table(suspects)
     elif records:
         console.print(box("Tidak ada indikasi pesan pada gambar yang diuji.", title="Hasil"))
     console.print()
@@ -216,8 +249,33 @@ def run(evidence, log_path, examiner, suspects_path="output/suspects.csv", outli
         "SHA-256 disk image sebelum dan sesudah proses sama\n",
         ("Custody log  ", "dim"), f"{safe(session.log_path)}\n",
         ("Temuan       ", "dim"), f"{safe(os.path.abspath(suspects_path))}\n",
+        ("Laporan      ", "dim"), f"{safe(os.path.abspath(report_path))}\n",
         ("Head hash    ", "dim"), session.head_hash,
     ), OK, "✔ BUKTI TIDAK BERUBAH"))
+    return 0
+
+
+def open_report(report_path):
+    """Buka report.html di browser. Di WSL yang dipakai adalah browser Windows."""
+    path = os.path.abspath(report_path)
+    if not os.path.isfile(path):
+        console.print(box(f"{safe(path)}\nJalankan pemeriksaan dulu: python main.py run <bukti>",
+                          BAD, "✘ LAPORAN BELUM ADA"))
+        return 1
+    try:
+        if shutil.which("wslpath") and shutil.which("explorer.exe"):
+            windows_path = subprocess.run(["wslpath", "-w", path], capture_output=True,
+                                          text=True, check=True).stdout.strip()
+            # explorer.exe selalu mengembalikan kode 1, walaupun berhasil.
+            subprocess.run(["explorer.exe", windows_path], stdout=subprocess.DEVNULL,
+                           stderr=subprocess.DEVNULL, check=False)
+        else:
+            subprocess.run(["xdg-open", path], check=True)
+    except (OSError, subprocess.CalledProcessError):
+        console.print(box(f"Buka file ini secara manual:\n{safe(path)}",
+                          WARN, "⚠ BROWSER TIDAK BISA DIBUKA"))
+        return 1
+    console.print(Text.assemble(("✔ ", OK), "Laporan dibuka: ", safe(path)))
     return 0
 
 
@@ -352,4 +410,7 @@ def check(evidence):
         mark, color = ("✔", OK) if passed else ("✘", BAD)
         note = "" if passed else "  tidak ditemukan"
         console.print(Text.assemble((f"  {mark} ", color), label, (note, color)))
+    # Pilihan tambahan: tanpa zsteg, pesan tetap dicoba dengan pembaca LSB bawaan.
+    console.print(Text.assemble(("  ✔ ", OK), "zsteg") if find_zsteg() else Text(
+        "  - zsteg tidak terpasang (opsional, pembaca LSB bawaan tetap jalan)", style="dim"))
     return 0 if all(passed for _, passed in checks) else 1

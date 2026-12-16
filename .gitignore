@@ -1,4 +1,4 @@
 test_data/
-output/
+output*/
 __pycache__/
 .venv/
