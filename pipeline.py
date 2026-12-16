@@ -1,4 +1,12 @@
-"""Penggabungan modul 1-5. Tidak ada kode tampilan di file ini.
+"""Penggabungan semua modul. Tidak ada kode tampilan di file ini.
+
+Alur untuk setiap gambar, satu per satu:
+    Collect  ambil gambar dari disk image
+    Protect  hitung SHA-256 dan catat di custody log
+    Extract  ukur empat statistik tepi
+    Detect   kelompokkan dengan DenStream, lalu uji chi-square dan RS
+
+Hash disk image dihitung sebelum gambar pertama dan sesudah gambar terakhir.
 
 Tampilan (folder cli/) memantau proses lewat dua fungsi opsional:
     on_stage(nama)    dipanggil saat tahap baru dimulai
@@ -13,17 +21,8 @@ from modules.extract import FEATURE_NAMES, extract
 from modules.detect import DenStream, analyze_stego
 from modules.protect import ProtectSession
 
-# Ubah False menjadi True setelah modulnya disambungkan di run_pipeline().
-MODULES = [
-    ("Collect", True),
-    ("Protect", True),
-    ("Extract", True),
-    ("Detect", True),
-    ("Report", False),
-]
-
-
 # Kolom suspects.csv. Waktu dari disk FAT adalah jam lokal, zona waktunya tidak tercatat.
+# Dibaca oleh tahap laporan, jadi nama kolomnya jangan diubah tanpa kesepakatan tim.
 SUSPECT_FIELDS = (
     "file_path", "partition", "inode", "detected_format", "size_bytes", "mtime_utc", "sha256",
     "stego_suspected", "selected_by", "rs_rate", "rs_flag", "chi_square_p_value",
@@ -73,8 +72,10 @@ def run_pipeline(
     Uji stego dijalankan pada outlier DenStream sesuai slide. Gambar lain juga diuji
     sebagai pemeriksaan tambahan (selected_by = "tambahan"), kecuali outliers_only=True.
     """
+    # Jika tidak ada tampilan yang memantau, pakai fungsi kosong.
     on_stage = on_stage or (lambda name: None)
     on_image = on_image or (lambda record: None)
+    # Satu DenStream untuk semua gambar, karena klasternya terus diperbarui.
     detector = DenStream()
     suspects = []
     waiting = []  # gambar pemanasan DenStream, paling banyak 8
@@ -82,9 +83,11 @@ def run_pipeline(
 
     def finish_image(record):
         """Uji stego, simpan jika mencurigakan, lalu kabari tampilan."""
+        # Mencatat alasan gambar ini diuji, supaya hasil outlier dan tambahan terpisah.
         record["selected_by"] = "outlier" if record["is_outlier"] else "tambahan"
         if record["is_outlier"] or not outliers_only:
             record.update(analyze_stego(record))
+        # Hanya yang perlu diperhatikan masuk suspects.csv, tanpa isi gambarnya.
         if record["is_outlier"] or record.get("stego_suspected"):
             suspects.append({
                 key: value for key, value in record.items()
@@ -98,15 +101,19 @@ def run_pipeline(
             finish_image({**waiting.pop(0), **status})
 
     on_stage("hash_awal")
+    # Semua analisis di dalam blok ini, supaya hash akhir mencakup seluruh proses.
     with ProtectSession(evidence, log_path, examiner) as session:
         on_stage("gambar")
+        # Collect di dalam Protect: tidak ada gambar yang dianalisis sebelum dicatat.
         for record in session.protect(stream_images_from_disk(evidence)):
             record = extract(record)  # menambahkan record["features"]
             if not detection_started:
                 on_stage("detect")
                 detection_started = True
+            # Menambahkan status klaster: normal, outlier, atau masih pemanasan.
             record = detector.process(record)
             if record["detection_status"] == "warmup":
+                # DenStream perlu beberapa gambar dulu untuk mengenali pola yang normal.
                 waiting.append(record)
                 finish_warmup()
             else:
@@ -115,5 +122,6 @@ def run_pipeline(
         finish_warmup()
         on_stage("hash_akhir")
 
+    # Baru ditulis setelah bukti terbukti tidak berubah.
     _write_suspects_csv(suspects, suspects_path, evidence, log_path)
     return session

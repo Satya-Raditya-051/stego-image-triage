@@ -1,6 +1,7 @@
 """Menu interaktif, muncul saat main.py dijalankan tanpa perintah."""
 
 import getpass
+import os
 import shlex
 
 from rich.prompt import Prompt
@@ -8,26 +9,35 @@ from rich.text import Text
 
 from . import screens
 from .explain import explain
-from .theme import ACCENT, LIGHT, banner, console, safe
+from .theme import ACCENT, BAD, LIGHT, banner, console, safe
 
 # (judul, command, penjelasan)
 ITEMS = [
-    ("Jalankan pemeriksaan", "python main.py run <bukti>",
-     "Proses disk image dengan semua modul yang tersedia"),
+    ("Periksa disk image", "python main.py run <bukti>",
+     "Cari gambar, hitung hash, ukur tepi, lalu deteksi pesan tersembunyi"),
     ("Periksa custody log", "python main.py verify",
-     "Pastikan catatan tidak pernah diubah"),
+     "Pastikan catatan bukti tidak pernah diubah"),
     ("Simulasi gangguan", "python main.py simulate",
      "Log dipalsukan dan bukti diubah, memakai salinan"),
-    ("Peragaan edge features", "python main.py explain",
-     "Lima langkah Modul 3 seperti di slide dosen"),
-    ("Cek kesiapan", "python main.py check",
-     "Periksa library dan file sebelum demo"),
+    ("Peragaan statistik tepi", "python main.py explain",
+     "Dari grayscale dan Sobel sampai empat angka statistik"),
     ("Keluar", "Ctrl+C", ""),
 ]
 
 
 def ask(question, default):
+    """Pertanyaan dengan jawaban bawaan. Tekan Enter untuk memakainya."""
     return Prompt.ask(Text(question, style=ACCENT), default=default, console=console)
+
+
+def ask_file(question, default):
+    """Tanya path sampai filenya ada, supaya salah ketik tidak menghentikan demo."""
+    while True:
+        # Path hasil drag-and-drop ke terminal sering diapit tanda kutip.
+        path = os.path.expanduser(ask(question, default).strip().strip("'\""))
+        if os.path.isfile(path):
+            return path
+        console.print(Text(f"  File tidak ditemukan: {safe(path)}", style=BAD))
 
 
 def show_command(*args):
@@ -39,6 +49,7 @@ def show_command(*args):
 
 
 def menu(evidence, log_path):
+    """Tampilkan menu berulang kali sampai pengguna memilih keluar."""
     examiner = getpass.getuser()
     while True:
         console.clear()
@@ -49,30 +60,30 @@ def menu(evidence, log_path):
             if description:
                 console.print(Text("    " + description, style="dim"))
         console.print()
+        # Prompt hanya menerima angka yang ada di menu.
         choice = Prompt.ask(Text("Pilih", style=ACCENT), console=console,
                             choices=[str(n) for n in range(1, len(ITEMS) + 1)], default="1")
         if choice == "1":
-            evidence = ask("Disk image", evidence)
+            evidence = ask_file("Disk image", evidence)
             examiner = ask("Nama pemeriksa", examiner)
+            # Command yang sama bisa dijalankan langsung tanpa menu.
             show_command("run", evidence, "--log", log_path, "--examiner", examiner)
             screens.run(evidence, log_path, examiner)
         elif choice == "2":
-            log_to_check = ask("Custody log", log_path)
+            log_to_check = ask_file("Custody log", log_path)
             show_command("verify", "--log", log_to_check)
             screens.verify(log_to_check)
         elif choice == "3":
-            practice = ask("Disk image latihan", evidence)
-            show_command("simulate", practice)
-            screens.simulate(practice)
+            chosen = ask_file("Disk image", evidence)
+            show_command("simulate", chosen)
+            screens.simulate(chosen)
         elif choice == "4":
-            practice = ask("Disk image", evidence)
-            show_command("explain", practice)
-            explain(practice)
-        elif choice == "5":
-            show_command("check", evidence)
-            screens.check(evidence)
+            chosen = ask_file("Disk image", evidence)
+            show_command("explain", chosen)
+            explain(chosen)
         else:
             return 0
         console.print()
+        # Beri waktu membaca hasil sebelum layar dibersihkan.
         console.input(Text.assemble(("Tekan ", ACCENT), ("Enter", f"bold {ACCENT}"),
                                     (" untuk kembali ke menu…", ACCENT)))

@@ -36,6 +36,7 @@ def make_records(count=12):
 
 class CliTest(unittest.TestCase):
     def setUp(self):
+        """Bukti tiruan di folder sementara. Isinya bebas karena Modul 1 diganti make_records."""
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.path = lambda name: os.path.join(folder.name, name)
@@ -43,6 +44,8 @@ class CliTest(unittest.TestCase):
             file.write(b"bukti" * 1000)
 
     def run_main(self, *args, records=make_records):
+        """Jalankan main.py seperti dari terminal, lalu kembalikan exit code dan teksnya."""
+        # patch mengganti pembacaan disk image dengan gambar buatan selama test.
         with patch.object(pipeline, "stream_images_from_disk", lambda path: records()), \
                 patch.object(screens, "stream_images_from_disk", lambda path: records()), \
                 patch.object(sys, "argv", ["main.py", *args]), console.capture() as output:
@@ -54,27 +57,32 @@ class CliTest(unittest.TestCase):
                              "--suspects", self.path("suspects.csv"), *extra, **kwargs)
 
     def test_run_goes_through_all_modules(self):
+        """Pemeriksaan lengkap harus berhasil, dan gambar yang berbeda menjadi outlier."""
         code, output = self.run_evidence()
         self.assertEqual(code, 0, output)
         self.assertIn("BUKTI TIDAK BERUBAH", output)
         self.assertIn("OUTLIER", output)
+        self.assertNotIn("Modul", output)
         with open(self.path("suspects.csv"), encoding="utf-8-sig") as file:
             self.assertIn("/11.png", [row["file_path"] for row in csv.DictReader(file)])
         self.assertEqual(self.run_main("verify", "--log", self.path("log.jsonl"))[0], 0)
 
     def test_every_image_is_tested_even_with_few_images(self):
+        """Termasuk saat jumlah gambar kurang dari masa pemanasan DenStream."""
         for count in (1, 4, 8, 9):
             with self.subTest(count):
                 code, output = self.run_evidence(records=lambda: make_records(count))
                 self.assertEqual(code, 0, output)
-                self.assertNotIn("belum diuji stego", output)
+                self.assertNotIn("tidak diuji stego", output)
 
     def test_outliers_only_announces_untested_images(self):
+        """Mode sesuai slide harus jujur soal gambar yang tidak diuji."""
         code, output = self.run_evidence("--outliers-only")
         self.assertEqual(code, 0)
-        self.assertIn("gambar belum diuji stego", output)
+        self.assertIn("tidak diuji stego karena bukan outlier", output)
 
     def test_every_pipeline_stage_has_a_label(self):
+        """Tahap baru di pipeline.py harus punya teks di tampilan."""
         stages = []
         with patch.object(pipeline, "stream_images_from_disk", lambda path: make_records()):
             pipeline.run_pipeline(self.path("bukti.raw"), self.path("log.jsonl"), "penguji",
@@ -82,6 +90,7 @@ class CliTest(unittest.TestCase):
         self.assertLessEqual(set(stages), set(screens.STAGES))
 
     def test_simulate_does_not_touch_real_output(self):
+        """Simulasi tidak boleh menimpa hasil pemeriksaan asli."""
         with patch.object(pipeline, "_write_suspects_csv") as write:
             code, _ = self.run_main("simulate", self.path("bukti.raw"))
         self.assertEqual(code, 0)

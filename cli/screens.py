@@ -3,6 +3,7 @@
 import importlib.util
 import json
 import os
+import re
 import shutil
 import sys
 import tempfile
@@ -14,11 +15,12 @@ from rich.text import Text
 
 from modules.protect import CustodyLogError, EvidenceChangedError, ProtectSession, verify_log
 from modules.collect.collect import stream_images_from_disk
-from pipeline import MODULES, run_pipeline
+from pipeline import run_pipeline
 
 from .theme import ACCENT, BAD, LIGHT, OK, WARN, bar_chart, box, console, safe, short
 
-MAX_ROWS = 15  # batas baris tabel agar layar tidak penuh
+MAX_ROWS = 10  # batas baris tabel agar layar tidak penuh
+# Teks yang tampil di samping animasi untuk setiap tahap di pipeline.py.
 STAGES = {
     "hash_awal": "Menghitung hash awal bukti",
     "gambar": "Memproses gambar",
@@ -36,6 +38,7 @@ CLUSTER_STATUS = {
 DISPLAY_FIELDS = (
     "file_path", "detected_format", "extension_mismatch", "sha256", "features", "extract_error",
     "detection_status", "is_outlier", "stego_suspected", "stego_test_supported", "rs_rate",
+    "chi_square_p_value", "stego_test_error",
 )
 
 
@@ -50,6 +53,7 @@ class MessageFilter:
         self._buffer = ""
 
     def write(self, text):
+        # print() bisa mengirim teks sepotong-sepotong, jadi dikumpulkan sampai satu baris utuh.
         self._buffer += text
         *lines, self._buffer = self._buffer.split("\n")
         for line in lines:
@@ -61,76 +65,97 @@ class MessageFilter:
         pass
 
 
-def module_status():
-    line = Text()
-    for number, (name, ready) in enumerate(MODULES, start=1):
-        line.append("✔ " if ready else "○ ", style=OK if ready else "dim")
-        line.append(f"{number} {name}   ", style="bold" if ready else "dim")
-    return line
-
-
-def image_table(records):
-    # Yang paling mencurigakan ditampilkan lebih dulu.
+def feature_table(records):
+    """Hasil Modul 3 dan klaster Modul 4. Outlier ditampilkan lebih dulu."""
     rows = sorted(records, key=lambda record: (
-        not record["stego_suspected"], not record["is_outlier"],
-        not record["extension_mismatch"]))
-    table = Table(border_style="dim", header_style="bold")
+        not record["is_outlier"], not record["extension_mismatch"]))
+    table = Table(title="Statistik tepi per gambar", title_justify="left", title_style="bold",
+                  border_style="dim", header_style="bold")
     table.add_column("Format")
-    table.add_column("SHA-256", style="dim")
-    for name in ("Mean", "Variance", "Skew", "Kurt"):
+    for name in ("Mean", "Variance", "Skewness", "Kurtosis"):
         table.add_column(name, justify="right")
     table.add_column("Klaster")
     table.add_column("File", overflow="fold")
     for record in rows[:MAX_ROWS]:
+        # safe() membersihkan nama file, karena isinya ditentukan oleh pembuat bukti.
         name = Text(safe(record["file_path"]))
         if record["extension_mismatch"]:
             name.append("  ⚠ ekstensi tidak cocok", style=WARN)
-        if record["stego_suspected"]:
-            name.append(f"  ✘ indikasi stego, RS {record['rs_rate'] or 0:.0%}", style=BAD)
         features = record["features"]
         numbers = [f"{value:,.2f}" for value in features] if features else ["-"] * 4
         status = record["detection_status"]
         label, color = CLUSTER_STATUS.get(status, (safe(status), "dim"))
-        table.add_row(record["detected_format"], short(record["sha256"]), *numbers,
-                      Text(label, style=color), name)
+        table.add_row(record["detected_format"], *numbers, Text(label, style=color), name)
     console.print(table)
     if len(rows) > MAX_ROWS:
-        console.print(f"  … dan {len(rows) - MAX_ROWS} gambar lain, lengkapnya di custody log",
-                      style="dim")
+        console.print(f"  … dan {len(rows) - MAX_ROWS} gambar lain", style="dim")
 
 
-def detection_summary(records, suspects_path):
-    """Ringkasan Modul 4, termasuk gambar yang TIDAK diuji."""
-    def count(group):
-        tested = [record for record in group if record["stego_test_supported"]]
-        suspected = [record for record in tested if record["stego_suspected"]]
-        return len(group), len(tested), len(suspected)
-
-    table = Table(border_style="dim", header_style="bold")
-    table.add_column("Sumber")
-    for column in ("Gambar", "Diuji chi² dan RS", "Indikasi stego"):
-        table.add_column(column, justify="right")
-    outliers = count([record for record in records if record["is_outlier"]])
-    others = count([record for record in records if not record["is_outlier"]])
-    for label, (total, tested, suspected) in (
-            ("Outlier DenStream", outliers), ("Pemeriksaan tambahan", others)):
-        table.add_row(label, str(total), str(tested),
-                      Text(str(suspected), style=f"bold {BAD}" if suspected else ""))
+def suspect_table(suspects):
+    """Temuan utama, diurutkan dari perkiraan isi pesan terbesar."""
+    table = Table(title="Gambar dengan indikasi pesan tersembunyi", title_justify="left",
+                  title_style=f"bold {BAD}", border_style=BAD, header_style="bold")
+    table.add_column("#", justify="right")
+    table.add_column("File", overflow="fold")
+    table.add_column("RS: LSB terisi", justify="right")
+    table.add_column("Chi² p-value", justify="right")
+    table.add_column("Dipilih oleh")
+    table.add_column("SHA-256", style="dim")
+    for rank, record in enumerate(suspects[:MAX_ROWS], start=1):
+        # RS = perkiraan bagian LSB yang terisi. Chi-square mendekati 1 jika LSB tampak acak.
+        rate, p_value = record["rs_rate"], record["chi_square_p_value"]
+        table.add_row(
+            str(rank), Text(safe(record["file_path"]), style="bold"),
+            "-" if rate is None else f"{rate:.0%}",
+            "-" if p_value is None else f"{p_value:.3f}",
+            "DenStream" if record["is_outlier"] else "uji tambahan",
+            short(record["sha256"]))
     console.print(table)
+    if len(suspects) > MAX_ROWS:
+        console.print(f"  … dan {len(suspects) - MAX_ROWS} gambar lain di suspects.csv", style="dim")
 
-    suspected = outliers[2] + others[2]
-    untested = len(records) - outliers[1] - others[1]
-    text = Text.assemble(
-        (f"{suspected} gambar perlu diperiksa lebih lanjut\n", "bold"),
-        ("Indikasi bukan bukti pasti. Daftar: ", "dim"), safe(suspects_path))
-    if untested:
-        text.append(f"\n⚠ {untested} gambar belum diuji stego", style=WARN)
-    console.print(box(text, WARN if suspected else ACCENT, "Modul 4: Detect"))
+
+def print_warnings(records, messages, outliers_only):
+    """Semua yang tidak bisa diperiksa harus terlihat, supaya hasilnya tidak menyesatkan."""
+    failed = [record for record in records if record["features"] is None]
+    for record in failed[:MAX_ROWS]:
+        console.print(Text(f"⚠ Statistik tepi tidak dihitung: {safe(record['file_path'])} "
+                           f"({safe(record['extract_error'])})", style=WARN))
+    if len(failed) > MAX_ROWS:
+        console.print(f"⚠ … dan {len(failed) - MAX_ROWS} gambar lain", style=WARN)
+    for message in messages:
+        console.print(Text("⚠ " + re.sub(r"^(\[[A-Z]+\])+ *", "", safe(message)), style=WARN))
+
+    untested = [record for record in records if not record["stego_test_supported"]]
+    if outliers_only:
+        skipped = sum(record["stego_test_supported"] is None for record in untested)
+        if skipped:
+            console.print(f"⚠ {skipped} gambar tidak diuji stego karena bukan outlier", style=WARN)
+    reasons = Counter(record["stego_test_error"] for record in untested
+                      if record["stego_test_supported"] is False)
+    # Digabung per alasan, misalnya "12 gambar: format JPEG tidak didukung".
+    for reason, count in reasons.items():
+        console.print(Text(f"⚠ {count} gambar tidak diuji stego: {safe(reason)}", style=WARN))
+
+
+def summary(records, suspects, session):
+    """Satu baris hasil untuk tiap modul yang baru saja dijalankan."""
+    total = len(records)
+    features = sum(record["features"] is not None for record in records)
+    outliers = sum(bool(record["is_outlier"]) for record in records)
+    tested = sum(bool(record["stego_test_supported"]) for record in records)
+    for name, result in (
+        ("Collect", f"{total} gambar dibaca dari disk image"),
+        ("Protect", f"{session.images_hashed} hash SHA-256 dicatat di custody log"),
+        ("Extract", f"{features} gambar diukur statistik tepinya"),
+        ("Detect", f"{outliers} outlier, {tested} diuji chi² dan RS, "
+                   f"{len(suspects)} indikasi pesan"),
+    ):
+        console.print(Text.assemble(("✔ ", OK), (f"{name:<9}", f"bold {ACCENT}"), result))
 
 
 def run(evidence, log_path, examiner, suspects_path="output/suspects.csv", outliers_only=False):
-    console.print(module_status())
-    console.print()
+    """Layar utama: jalankan pipeline, lalu tampilkan hasilnya."""
     console.print(Text.assemble(("Bukti      ", "dim"), safe(evidence)))
     console.print(Text.assemble(("Pemeriksa  ", "dim"), safe(examiner)))
     console.print()
@@ -142,11 +167,12 @@ def run(evidence, log_path, examiner, suspects_path="output/suspects.csv", outli
             status.update(STAGES.get(name, name) + "…")
 
         def on_image(record):
-            # .get(): hasil uji stego hanya ada pada gambar outlier.
+            # .get(): dengan --outliers-only, hasil uji stego hanya ada pada outlier.
             records.append({key: record.get(key) for key in DISPLAY_FIELDS})
             status.update(Text(f"Memproses gambar… {len(records)}  {safe(record['file_path'])}"))
 
         try:
+            # Selama pipeline berjalan, print() dari modul ditampung oleh MessageFilter.
             with redirect_stdout(messages):
                 session = run_pipeline(evidence, log_path, examiner, on_stage, on_image,
                                        suspects_path=suspects_path,
@@ -160,18 +186,12 @@ def run(evidence, log_path, examiner, suspects_path="output/suspects.csv", outli
         except Exception as err:  # bukti dari tim lain bisa rusak dengan banyak cara
             error = ("PROSES GAGAL", f"{type(err).__name__}: {err}")
 
+    # Urutannya dari rincian ke kesimpulan, karena bagian akhir yang terlihat di layar.
     if records:
-        image_table(records)
+        feature_table(records)
         console.print()
         console.print(bar_chart("Format gambar", Counter(r["detected_format"] for r in records)))
-    failed = [record for record in records if record["features"] is None]
-    for record in failed[:MAX_ROWS]:
-        console.print(Text(f"⚠ Fitur tidak dihitung: {safe(record['file_path'])} "
-                           f"({safe(record['extract_error'])})", style=WARN))
-    if len(failed) > MAX_ROWS:
-        console.print(f"⚠ … dan {len(failed) - MAX_ROWS} gambar lain", style=WARN)
-    for warning in messages.warnings:
-        console.print(Text("⚠ " + safe(warning), style=WARN))
+    print_warnings(records, messages.warnings, outliers_only)
     if error:
         console.print(box("\n".join(safe(line) for line in error[1].split("\n")),
                           BAD, f"✘ {error[0]}"))
@@ -180,14 +200,23 @@ def run(evidence, log_path, examiner, suspects_path="output/suspects.csv", outli
         console.print("⚠ Tidak ada gambar ditemukan. Periksa isi dan format disk image.",
                       style=WARN)
 
-    if records:
-        detection_summary(records, suspects_path)
+    # Peringkat: perkiraan isi pesan terbesar di urutan pertama.
+    suspects = sorted((record for record in records if record["stego_suspected"]),
+                      key=lambda record: -(record["rs_rate"] or 0))
+    console.print()
+    summary(records, suspects, session)
+    console.print()
+    if suspects:
+        suspect_table(suspects)
+        console.print("  Indikasi statistik, belum bukti pasti adanya pesan.", style="dim")
+    elif records:
+        console.print(box("Tidak ada indikasi pesan pada gambar yang diuji.", title="Hasil"))
+    console.print()
     console.print(box(Text.assemble(
-        "SHA-256 awal dan akhir sama\n",
-        ("Gambar di-hash  ", "dim"), f"{session.images_hashed}\n",
-        ("Fitur dihitung  ", "dim"), f"{len(records) - len(failed)}\n",
-        ("Custody log     ", "dim"), f"{safe(session.log_path)}\n",
-        ("Head hash       ", "dim"), session.head_hash,
+        "SHA-256 disk image sebelum dan sesudah proses sama\n",
+        ("Custody log  ", "dim"), f"{safe(session.log_path)}\n",
+        ("Temuan       ", "dim"), f"{safe(os.path.abspath(suspects_path))}\n",
+        ("Head hash    ", "dim"), session.head_hash,
     ), OK, "✔ BUKTI TIDAK BERUBAH"))
     return 0
 
@@ -204,6 +233,7 @@ def read_entries(log_path, limit):
 
 
 def chain_table(entries, broken=False):
+    """Tabel rantai: entry_hash satu baris harus sama dengan prev_hash baris berikutnya."""
     table = Table(border_style="dim", header_style="bold")
     table.add_column("#", justify="right")
     table.add_column("Kejadian")
@@ -228,6 +258,7 @@ def chain_table(entries, broken=False):
 
 
 def verify(log_path):
+    """Periksa keutuhan custody log dan tampilkan rantainya."""
     try:
         check = verify_log(log_path)
     except OSError as err:
@@ -252,13 +283,14 @@ def verify(log_path):
 def simulate(evidence):
     """Dua skenario gangguan. Semuanya memakai salinan di folder sementara."""
     if not os.path.isfile(evidence) or evidence.lower().endswith(".e01"):
-        console.print(box(f"Perlu disk image raw untuk latihan: {safe(evidence)}",
+        console.print(box(f"Simulasi memerlukan disk image raw: {safe(evidence)}",
                           BAD, "✘ SIMULASI GAGAL"))
         return 1
 
     with tempfile.TemporaryDirectory() as folder:
         copy = os.path.join(folder, "salinan.raw")
         log_path = os.path.join(folder, "custody.jsonl")
+        # Semua perusakan di bawah dilakukan pada salinan ini.
         shutil.copyfile(evidence, copy)
 
         console.print(Text("Skenario 1: custody log dipalsukan", style=f"bold {ACCENT}"))
@@ -269,10 +301,12 @@ def simulate(evidence):
             lines = log_file.readlines()
         entry = json.loads(lines[1])
         console.print(f"  Entri 2 diedit: size_bytes {entry.get('size_bytes')} → 1", style="dim")
+        # Isi diedit tetapi entry_hash dibiarkan, seperti orang yang mengedit log dengan editor.
         entry["size_bytes"] = 1
         lines[1] = json.dumps(entry) + "\n"
         with open(log_path, "w", encoding="utf-8") as log_file:
             log_file.writelines(lines)
+        # verify() mengembalikan 1 jika menemukan masalah, dan itu yang diharapkan di sini.
         log_detected = verify(log_path) == 1
 
         console.print()
@@ -286,6 +320,7 @@ def simulate(evidence):
                 with open(copy, "r+b") as file:
                     first = file.read(1)
                     file.seek(0)
+                    # XOR 0xFF membalik semua bit, jadi byte-nya pasti berbeda dari aslinya.
                     file.write(bytes([first[0] ^ 0xFF]))
         except EvidenceChangedError:
             evidence_detected = True
@@ -301,22 +336,20 @@ def simulate(evidence):
 
 
 def check(evidence):
-    """Pemeriksaan kesiapan sebelum demo."""
+    """Pemeriksaan library dan file bukti."""
     def installed(name):
+        """True jika library terpasang, tanpa menjalankannya."""
         return importlib.util.find_spec(name) is not None
 
     checks = [
-        ("Python 3.8 atau lebih baru", sys.version_info >= (3, 8), True),
-        ("pytsk3 (membaca disk image)", installed("pytsk3"), True),
-        ("pyewf (membaca E01)", installed("pyewf"), True),
-        ("numpy dan Pillow (Modul 3)", installed("numpy") and installed("PIL"), True),
-        (f"File bukti: {safe(evidence)}", os.path.isfile(evidence), True),
-        ("zsteg (untuk Modul 5)", shutil.which("zsteg") is not None, False),
+        ("Python 3.8 atau lebih baru", sys.version_info >= (3, 8)),
+        ("pytsk3 untuk membaca disk image", installed("pytsk3")),
+        ("pyewf untuk membaca E01", installed("pyewf")),
+        ("numpy dan Pillow untuk mengolah gambar", installed("numpy") and installed("PIL")),
+        (f"File bukti {safe(evidence)}", os.path.isfile(evidence)),
     ]
-    for label, passed, required in checks:
-        mark, color = ("✔", OK) if passed else ("✘", BAD) if required else ("○", WARN)
-        note = "" if passed else "  belum ada" if required else "  belum ada, belum diperlukan"
+    for label, passed in checks:
+        mark, color = ("✔", OK) if passed else ("✘", BAD)
+        note = "" if passed else "  tidak ditemukan"
         console.print(Text.assemble((f"  {mark} ", color), label, (note, color)))
-    console.print()
-    console.print(module_status())
-    return 0 if all(passed for _, passed, required in checks if required) else 1
+    return 0 if all(passed for _, passed in checks) else 1

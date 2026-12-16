@@ -7,11 +7,11 @@ from rich.panel import Panel
 from rich.text import Text
 from rich.theme import Theme
 
-from pipeline import MODULES
-
 ACCENT = "#1793D1"  # biru Arch Linux; ganti nilai ini untuk mengubah warna utama
+# LIGHT untuk teks penting, SHADOW untuk bayangan logo.
 LIGHT = "#8FD3F4"
 SHADOW = "#0F5E86"
+# Hijau = aman, merah = masalah, kuning = peringatan.
 OK = "#7FB77E"
 BAD = "#E05D5D"
 WARN = "#E5C07B"
@@ -54,10 +54,12 @@ def safe(value):
 
 
 def short(digest):
+    """Delapan karakter pertama hash. Versi lengkapnya ada di custody log."""
     return digest[:8] + "…"
 
 
 def box(content, color=ACCENT, title=None):
+    """Kotak berbingkai untuk pesan penting."""
     if isinstance(content, str):
         content = Text(content)
     return Panel(content, border_style=color, title=title, title_align="left",
@@ -74,6 +76,7 @@ def beside(left, right):
 def logo(width):
     """Pilih susunan logo yang muat di lebar terminal."""
     stego, image, triage = LOGO
+    # Coba susunan dua baris dulu, lalu satu kata per baris jika tidak muat.
     for art in (f"{beside(stego, image)}\n{triage}", "\n".join(LOGO)):
         if max(len(line) for line in art.split("\n")) <= width:
             break
@@ -87,18 +90,19 @@ def logo(width):
 
 
 def banner():
-    ready = sum(available for _, available in MODULES)
+    """Logo dan judul di bagian atas setiap layar."""
     console.print()
     console.print(logo(console.width))
     console.print(Text.assemble(
-        ("Digital Forensics", LIGHT),
-        (f"  ·  {ready} dari {len(MODULES)} modul tersedia", "dim")))
+        ("Deteksi pesan tersembunyi pada kumpulan gambar", LIGHT),
+        ("  ·  Digital Forensics", "dim")))
     console.print()
 
 
 def bar_chart(title, counts):
     """Grafik batang horizontal dari dictionary {label: jumlah}."""
     chart = Text(title + "\n", style="bold")
+    # Batang terpanjang untuk jumlah terbanyak, yang lain mengikuti perbandingannya.
     highest = max(counts.values())
     for label, count in sorted(counts.items(), key=lambda item: -item[1]):
         length = max(1, round(count / highest * 24))

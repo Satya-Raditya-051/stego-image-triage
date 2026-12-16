@@ -15,9 +15,12 @@ DEFAULT_LOG = "output/custody.jsonl"
 
 
 def run(args):
+    """Hash disk image dan semua gambarnya, tanpa modul lain."""
+    # Di-import di sini karena perintah "verify" tidak membutuhkan Modul 1.
     from modules.collect.collect import stream_images_from_disk
 
     try:
+        # Blok "with" menjalankan hash awal saat masuk dan hash akhir saat keluar.
         with ProtectSession(args.evidence, args.log, args.examiner) as session:
             for record in session.protect(stream_images_from_disk(args.evidence)):
                 print(f"{record['sha256']}  {record['file_path']}")
@@ -25,6 +28,7 @@ def run(args):
         print(f"[PROTECT][ERROR] {err}", file=sys.stderr)
         return 1
 
+    # Sampai di sini berarti tidak ada error, jadi bukti terbukti tidak berubah.
     print(f"\n[*] Gambar di-hash : {session.images_hashed}")
     print("[*] Bukti          : TIDAK BERUBAH (SHA-256 awal = akhir)")
     print(f"[*] Custody log    : {session.log_path}")
@@ -33,6 +37,7 @@ def run(args):
 
 
 def verify(args):
+    """Periksa keutuhan custody log tanpa membuka bukti."""
     try:
         check = verify_log(args.log)
     except OSError as err:
@@ -47,6 +52,7 @@ def verify(args):
 
 
 def main():
+    """Baca perintah dari terminal, lalu jalankan run() atau verify()."""
     parser = argparse.ArgumentParser(prog="python -m modules.protect")
     commands = parser.add_subparsers(dest="command", required=True)
 
@@ -60,9 +66,11 @@ def main():
     verify_parser.add_argument("--log", default=DEFAULT_LOG)
     verify_parser.set_defaults(action=verify)
 
+    # action berisi fungsi yang dipilih lewat set_defaults() di atas.
     args = parser.parse_args()
     return args.action(args)
 
 
 if __name__ == "__main__":
+    # Exit code 0 berarti sukses, 1 berarti ada masalah.
     sys.exit(main())
