@@ -56,6 +56,9 @@ class DenStream:
     Bootstrap vectors establish robust feature scales and initial potential
     clusters. Subsequent points outside those clusters are sent to the
     steganalysis stage as outlier candidates.
+
+    Bootstrap points are reported as "warmup" first. Once the window is full
+    (or finish() is called), take_warmup_results() returns their real status.
     """
 
     def __init__(
@@ -79,6 +82,7 @@ class DenStream:
         self.warmup_points = int(warmup_points)
         self.prune_interval = int(prune_interval)
         self._warmup = []
+        self._warmup_results = []
         self._scales = None
         self._timestamp = 0
         self._next_cluster_id = 1
@@ -112,6 +116,7 @@ class DenStream:
             mad = median(abs(vector[index] - center) for vector in self._warmup)
             self._scales.append(max(1.4826 * mad, abs(center) * 0.01, 1.0))
 
+        members = []
         for vector in self._warmup:
             normalized = self._normalize(vector)
             cluster, _ = self._closest_fit(
@@ -122,7 +127,40 @@ class DenStream:
                 self.potential_clusters.append(cluster)
             else:
                 cluster.add(normalized, self._timestamp, self.decay)
+            members.append((cluster, normalized))
         self._warmup.clear()
+
+        # Titik yang sendirian adalah outlier, sama seperti aturan setelah pemanasan.
+        self.outlier_clusters = [c for c in self.potential_clusters if c.weight <= 1]
+        self.potential_clusters = [c for c in self.potential_clusters if c.weight > 1]
+        for cluster, normalized in members:
+            is_outlier = cluster in self.outlier_clusters
+            distance = (self._nearest_potential(normalized) if is_outlier
+                        else self._distance(cluster.center, normalized))
+            self._warmup_results.append({
+                "detection_status": "outlier" if is_outlier else "inlier",
+                "is_outlier": is_outlier,
+                "anomaly_score": distance,
+                "cluster_id": cluster.cluster_id,
+                "detection_error": None,
+            })
+
+    def finish(self):
+        """Selesaikan pemanasan jika stream habis sebelum jendelanya penuh."""
+        if self._warmup:
+            self._initialize()
+
+    def take_warmup_results(self):
+        """Status akhir gambar pemanasan, sesuai urutan masuknya. Kosong jika belum siap."""
+        results, self._warmup_results = self._warmup_results, []
+        return results
+
+    def _nearest_potential(self, vector):
+        return min(
+            (self._distance(candidate.center, vector)
+             for candidate in self.potential_clusters if candidate.weight > 1e-12),
+            default=None,
+        )
 
     def _new_cluster(self, vector, timestamp):
         cluster = _MicroCluster(self._next_cluster_id, vector, timestamp)
@@ -205,11 +243,7 @@ class DenStream:
                 "detection_error": None,
             }
 
-        nearest_distance = min(
-            (self._distance(candidate.center, normalized)
-             for candidate in self.potential_clusters if candidate.weight > 1e-12),
-            default=None,
-        )
+        nearest_distance = self._nearest_potential(normalized)
         outlier_cluster, _ = self._closest_fit(
             self.outlier_clusters, normalized, self._timestamp
         )

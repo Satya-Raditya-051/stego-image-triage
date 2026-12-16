@@ -27,6 +27,8 @@ def parse_args():
     run.add_argument("--log", default=DEFAULT_LOG)
     run.add_argument("--examiner", default=getpass.getuser())
     run.add_argument("--suspects", default=DEFAULT_SUSPECTS)
+    run.add_argument("--outliers-only", action="store_true",
+                     help="uji stego hanya pada outlier DenStream")
 
     verify = commands.add_parser("verify", help="periksa custody log")
     verify.add_argument("--log", default=DEFAULT_LOG)
@@ -57,7 +59,8 @@ def main():
             return menu(DEFAULT_EVIDENCE, DEFAULT_LOG)
         banner()
         if args.command == "run":
-            return screens.run(args.evidence, args.log, args.examiner, args.suspects)
+            return screens.run(args.evidence, args.log, args.examiner, args.suspects,
+                               args.outliers_only)
         if args.command == "verify":
             return screens.verify(args.log)
         if args.command == "explain":

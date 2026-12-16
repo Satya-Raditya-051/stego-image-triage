@@ -9,7 +9,7 @@ import csv
 import os
 
 from modules.collect.collect import stream_images_from_disk
-from modules.extract import extract
+from modules.extract import FEATURE_NAMES, extract
 from modules.detect import DenStream, analyze_stego
 from modules.protect import ProtectSession
 
@@ -21,6 +21,16 @@ MODULES = [
     ("Detect", True),
     ("Report", False),
 ]
+
+
+# Kolom suspects.csv. Waktu dari disk FAT adalah jam lokal, zona waktunya tidak tercatat.
+SUSPECT_FIELDS = (
+    "file_path", "partition", "inode", "detected_format", "size_bytes", "mtime_utc", "sha256",
+    "stego_suspected", "selected_by", "rs_rate", "rs_flag", "chi_square_p_value",
+    "chi_square_flag", "stego_test_supported", "stego_test_error",
+    "is_outlier", "cluster_id", "anomaly_score",
+    *(f"feature_{name}" for name in FEATURE_NAMES),
+)
 
 
 def _write_suspects_csv(records, output_path, evidence, log_path):
@@ -37,34 +47,16 @@ def _write_suspects_csv(records, output_path, evidence, log_path):
         if same_path or same_file:
             raise ValueError("Path suspects.csv tidak boleh sama dengan bukti atau custody log.")
 
-    fields = (
-        "file_path", "sha256", "cluster_id", "anomaly_score",
-        "feature_mean", "feature_variance", "feature_skewness", "feature_kurtosis",
-        "chi_square_p_value", "chi_square_flag", "rs_flag", "stego_suspected",
-        "stego_test_supported", "stego_test_error",
-    )
     os.makedirs(os.path.dirname(output), exist_ok=True)
     with open(output, "w", newline="", encoding="utf-8-sig") as file:
-        writer = csv.DictWriter(file, fieldnames=fields)
+        writer = csv.DictWriter(file, fieldnames=SUSPECT_FIELDS, extrasaction="ignore")
         writer.writeheader()
-        for record in records:
-            features = record.get("features") or [None] * 4
-            writer.writerow({
-                "file_path": record.get("file_path"),
-                "sha256": record.get("sha256"),
-                "cluster_id": record.get("cluster_id"),
-                "anomaly_score": record.get("anomaly_score"),
-                "feature_mean": features[0],
-                "feature_variance": features[1],
-                "feature_skewness": features[2],
-                "feature_kurtosis": features[3],
-                "chi_square_p_value": record.get("chi_square_p_value"),
-                "chi_square_flag": record.get("chi_square_flag"),
-                "rs_flag": record.get("rs_flag"),
-                "stego_suspected": record.get("stego_suspected"),
-                "stego_test_supported": record.get("stego_test_supported"),
-                "stego_test_error": record.get("stego_test_error"),
-            })
+        # Ranking: indikasi stego dulu, lalu perkiraan isi pesan terbesar.
+        for record in sorted(records, key=lambda item: (
+                not item.get("stego_suspected"), -(item.get("rs_rate") or 0))):
+            features = record.get("features") or [None] * len(FEATURE_NAMES)
+            named = {f"feature_{name}": value for name, value in zip(FEATURE_NAMES, features)}
+            writer.writerow({**record, **named})
 
 
 def run_pipeline(
@@ -74,13 +66,36 @@ def run_pipeline(
     on_stage=None,
     on_image=None,
     suspects_path="output/suspects.csv",
+    outliers_only=False,
 ):
-    """Proses satu disk image dan kembalikan ProtectSession yang sudah selesai."""
+    """Proses satu disk image dan kembalikan ProtectSession yang sudah selesai.
+
+    Uji stego dijalankan pada outlier DenStream sesuai slide. Gambar lain juga diuji
+    sebagai pemeriksaan tambahan (selected_by = "tambahan"), kecuali outliers_only=True.
+    """
     on_stage = on_stage or (lambda name: None)
     on_image = on_image or (lambda record: None)
     detector = DenStream()
     suspects = []
+    waiting = []  # gambar pemanasan DenStream, paling banyak 8
     detection_started = False
+
+    def finish_image(record):
+        """Uji stego, simpan jika mencurigakan, lalu kabari tampilan."""
+        record["selected_by"] = "outlier" if record["is_outlier"] else "tambahan"
+        if record["is_outlier"] or not outliers_only:
+            record.update(analyze_stego(record))
+        if record["is_outlier"] or record.get("stego_suspected"):
+            suspects.append({
+                key: value for key, value in record.items()
+                if key != "image_bytes"
+            })
+        on_image(record)
+
+    def finish_warmup():
+        """Gambar pemanasan baru mendapat status setelah klaster awal terbentuk."""
+        for status in detector.take_warmup_results():
+            finish_image({**waiting.pop(0), **status})
 
     on_stage("hash_awal")
     with ProtectSession(evidence, log_path, examiner) as session:
@@ -91,13 +106,13 @@ def run_pipeline(
                 on_stage("detect")
                 detection_started = True
             record = detector.process(record)
-            if record["is_outlier"]:
-                record.update(analyze_stego(record))
-                suspects.append({
-                    key: value for key, value in record.items()
-                    if key != "image_bytes"
-                })
-            on_image(record)
+            if record["detection_status"] == "warmup":
+                waiting.append(record)
+                finish_warmup()
+            else:
+                finish_image(record)
+        detector.finish()  # jika gambarnya lebih sedikit dari jendela pemanasan
+        finish_warmup()
         on_stage("hash_akhir")
 
     _write_suspects_csv(suspects, suspects_path, evidence, log_path)

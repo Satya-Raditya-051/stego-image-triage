@@ -16,14 +16,27 @@ from modules.protect import CustodyLogError, EvidenceChangedError, ProtectSessio
 from modules.collect.collect import stream_images_from_disk
 from pipeline import MODULES, run_pipeline
 
-from .theme import ACCENT, BAD, OK, WARN, bar_chart, box, console, safe, short
+from .theme import ACCENT, BAD, LIGHT, OK, WARN, bar_chart, box, console, safe, short
 
 MAX_ROWS = 15  # batas baris tabel agar layar tidak penuh
 STAGES = {
     "hash_awal": "Menghitung hash awal bukti",
     "gambar": "Memproses gambar",
+    "detect": "Mengelompokkan gambar",
     "hash_akhir": "Menghitung hash akhir bukti",
 }
+# Arti detection_status dari Modul 4: (teks, warna)
+CLUSTER_STATUS = {
+    "inlier": ("normal", OK),
+    "outlier": ("OUTLIER", WARN),
+    "cluster_promoted": ("klaster baru", LIGHT),
+    "skipped": ("dilewati", "dim"),
+}
+# Data yang dipakai tampilan. image_bytes tidak disimpan supaya RAM tetap kecil.
+DISPLAY_FIELDS = (
+    "file_path", "detected_format", "extension_mismatch", "sha256", "features", "extract_error",
+    "detection_status", "is_outlier", "stego_suspected", "stego_test_supported", "rs_rate",
+)
 
 
 class MessageFilter:
@@ -57,28 +70,65 @@ def module_status():
 
 
 def image_table(records):
-    # Ekstensi yang tidak cocok ditampilkan lebih dulu karena lebih penting.
-    rows = sorted(records, key=lambda record: not record["extension_mismatch"])
+    # Yang paling mencurigakan ditampilkan lebih dulu.
+    rows = sorted(records, key=lambda record: (
+        not record["stego_suspected"], not record["is_outlier"],
+        not record["extension_mismatch"]))
     table = Table(border_style="dim", header_style="bold")
     table.add_column("Format")
     table.add_column("SHA-256", style="dim")
     for name in ("Mean", "Variance", "Skew", "Kurt"):
         table.add_column(name, justify="right")
+    table.add_column("Klaster")
     table.add_column("File", overflow="fold")
     for record in rows[:MAX_ROWS]:
         name = Text(safe(record["file_path"]))
         if record["extension_mismatch"]:
             name.append("  ⚠ ekstensi tidak cocok", style=WARN)
+        if record["stego_suspected"]:
+            name.append(f"  ✘ indikasi stego, RS {record['rs_rate'] or 0:.0%}", style=BAD)
         features = record["features"]
         numbers = [f"{value:,.2f}" for value in features] if features else ["-"] * 4
-        table.add_row(record["detected_format"], short(record["sha256"]), *numbers, name)
+        status = record["detection_status"]
+        label, color = CLUSTER_STATUS.get(status, (safe(status), "dim"))
+        table.add_row(record["detected_format"], short(record["sha256"]), *numbers,
+                      Text(label, style=color), name)
     console.print(table)
     if len(rows) > MAX_ROWS:
         console.print(f"  … dan {len(rows) - MAX_ROWS} gambar lain, lengkapnya di custody log",
                       style="dim")
 
 
-def run(evidence, log_path, examiner):
+def detection_summary(records, suspects_path):
+    """Ringkasan Modul 4, termasuk gambar yang TIDAK diuji."""
+    def count(group):
+        tested = [record for record in group if record["stego_test_supported"]]
+        suspected = [record for record in tested if record["stego_suspected"]]
+        return len(group), len(tested), len(suspected)
+
+    table = Table(border_style="dim", header_style="bold")
+    table.add_column("Sumber")
+    for column in ("Gambar", "Diuji chi² dan RS", "Indikasi stego"):
+        table.add_column(column, justify="right")
+    outliers = count([record for record in records if record["is_outlier"]])
+    others = count([record for record in records if not record["is_outlier"]])
+    for label, (total, tested, suspected) in (
+            ("Outlier DenStream", outliers), ("Pemeriksaan tambahan", others)):
+        table.add_row(label, str(total), str(tested),
+                      Text(str(suspected), style=f"bold {BAD}" if suspected else ""))
+    console.print(table)
+
+    suspected = outliers[2] + others[2]
+    untested = len(records) - outliers[1] - others[1]
+    text = Text.assemble(
+        (f"{suspected} gambar perlu diperiksa lebih lanjut\n", "bold"),
+        ("Indikasi bukan bukti pasti. Daftar: ", "dim"), safe(suspects_path))
+    if untested:
+        text.append(f"\n⚠ {untested} gambar belum diuji stego", style=WARN)
+    console.print(box(text, WARN if suspected else ACCENT, "Modul 4: Detect"))
+
+
+def run(evidence, log_path, examiner, suspects_path="output/suspects.csv", outliers_only=False):
     console.print(module_status())
     console.print()
     console.print(Text.assemble(("Bukti      ", "dim"), safe(evidence)))
@@ -89,18 +139,18 @@ def run(evidence, log_path, examiner):
     messages = MessageFilter()
     with console.status("Menyiapkan…", spinner_style=ACCENT) as status:
         def on_stage(name):
-            status.update(STAGES[name] + "…")
+            status.update(STAGES.get(name, name) + "…")
 
         def on_image(record):
-            # image_bytes tidak disimpan supaya RAM tetap kecil.
-            records.append({key: record[key] for key in (
-                "file_path", "detected_format", "extension_mismatch", "sha256",
-                "features", "extract_error")})
+            # .get(): hasil uji stego hanya ada pada gambar outlier.
+            records.append({key: record.get(key) for key in DISPLAY_FIELDS})
             status.update(Text(f"Memproses gambar… {len(records)}  {safe(record['file_path'])}"))
 
         try:
             with redirect_stdout(messages):
-                session = run_pipeline(evidence, log_path, examiner, on_stage, on_image)
+                session = run_pipeline(evidence, log_path, examiner, on_stage, on_image,
+                                       suspects_path=suspects_path,
+                                       outliers_only=outliers_only)
             error = None
         except EvidenceChangedError as err:
             error = ("BUKTI BERUBAH", str(err))
@@ -130,6 +180,8 @@ def run(evidence, log_path, examiner):
         console.print("⚠ Tidak ada gambar ditemukan. Periksa isi dan format disk image.",
                       style=WARN)
 
+    if records:
+        detection_summary(records, suspects_path)
     console.print(box(Text.assemble(
         "SHA-256 awal dan akhir sama\n",
         ("Gambar di-hash  ", "dim"), f"{session.images_hashed}\n",
@@ -211,7 +263,8 @@ def simulate(evidence):
 
         console.print(Text("Skenario 1: custody log dipalsukan", style=f"bold {ACCENT}"))
         with redirect_stdout(MessageFilter()):
-            run_pipeline(copy, log_path, "simulasi")
+            run_pipeline(copy, log_path, "simulasi",
+                         suspects_path=os.path.join(folder, "suspects.csv"))
         with open(log_path, encoding="utf-8") as log_file:
             lines = log_file.readlines()
         entry = json.loads(lines[1])
