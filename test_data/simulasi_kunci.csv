@@ -1,0 +1,31 @@
+file_path,jawaban,cara_sisip,foto_asal
+/DCIM/Camera/foto_102.png,bersih,,coffee.png
+/DCIM/Camera/foto_103.png,stego,"pendek, RGB, akhiran #####",coins.png
+/DCIM/Camera/foto_105.png,bersih,,chelsea.png
+/DCIM/Camera/foto_106.bmp,bersih,,coffee.png
+/DCIM/Camera/foto_108.png,bersih,,astronaut.png
+/DCIM/Camera/foto_109.png,bersih,,astronaut.png
+/DCIM/Camera/foto_111.png,bersih,,ihc.png
+/DCIM/Camera/foto_114.png,bersih,,motorcycle_right.png
+/DCIM/Camera/foto_115.png,bersih,,coins.png
+/DCIM/Camera/foto_117.png,bersih,,chelsea.png
+/DCIM/Camera/foto_118.png,bersih,,moon.png
+/DCIM/Camera/foto_120.bmp,stego,"panjang, kanal merah",gravel.png
+/DCIM/Camera/foto_121.png,bersih,,camera.png
+/DCIM/Camera/foto_123.png,bersih,,ihc.png
+/DCIM/Camera/foto_124.png,stego,"acak/terenkripsi, 60%",camera.png
+/DCIM/Camera/foto_126.png,bersih,,motorcycle_left.png
+/DCIM/Camera/foto_127.bmp,bersih,,astronaut.png
+/DCIM/Camera/foto_129.png,bersih,,coins.png
+/DCIM/Camera/foto_130.png,bersih,,brick.png
+/Documents/tagihan.pdf,stego,"pendek, 3 piksel per huruf",coins.png
+/Download/foto_101.png,bersih,,motorcycle_left.png
+/Download/foto_104.png,bersih,,chelsea.png
+/Download/foto_107.png,stego,"pendek, format library stegano",grass.png
+/Download/foto_110.png,bersih,,gravel.png
+/Download/foto_113.bmp,bersih,,astronaut.png
+/Download/foto_116.png,stego,"pendek, BGR (OpenCV)",chelsea.png
+/Download/foto_119.png,bersih,,brick.png
+/Download/foto_122.png,bersih,,camera.png
+/Download/foto_125.png,bersih,,motorcycle_left.png
+/Download/foto_128.png,stego,"acak/terenkripsi, 5%",ihc.png
