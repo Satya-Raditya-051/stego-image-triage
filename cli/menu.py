@@ -7,6 +7,7 @@ from rich.prompt import Prompt
 from rich.text import Text
 
 from . import screens
+from .explain import explain
 from .theme import ACCENT, LIGHT, banner, console, safe
 
 # (judul, command, penjelasan)
@@ -17,6 +18,8 @@ ITEMS = [
      "Pastikan catatan tidak pernah diubah"),
     ("Simulasi gangguan", "python main.py simulate",
      "Log dipalsukan dan bukti diubah, memakai salinan"),
+    ("Peragaan edge features", "python main.py explain",
+     "Lima langkah Modul 3 seperti di slide dosen"),
     ("Cek kesiapan", "python main.py check",
      "Periksa library dan file sebelum demo"),
     ("Keluar", "Ctrl+C", ""),
@@ -62,6 +65,10 @@ def menu(evidence, log_path):
             show_command("simulate", practice)
             screens.simulate(practice)
         elif choice == "4":
+            practice = ask("Disk image", evidence)
+            show_command("explain", practice)
+            explain(practice)
+        elif choice == "5":
             show_command("check", evidence)
             screens.check(evidence)
         else:

@@ -4,6 +4,7 @@
     python main.py run evidence.raw --examiner Nama  proses disk image
     python main.py verify                            periksa custody log
     python main.py simulate                          simulasi gangguan
+    python main.py explain                           peragaan Modul 3
     python main.py check                             cek kesiapan demo
 """
 
@@ -28,6 +29,10 @@ def parse_args():
     verify = commands.add_parser("verify", help="periksa custody log")
     verify.add_argument("--log", default=DEFAULT_LOG)
 
+    explain = commands.add_parser("explain", help="peragaan Modul 3 (edge features)")
+    explain.add_argument("evidence", nargs="?", default=DEFAULT_EVIDENCE)
+    explain.add_argument("--image", help="path gambar di dalam disk image")
+
     for name, text in (("simulate", "simulasi gangguan"), ("check", "cek kesiapan demo")):
         command = commands.add_parser(name, help=text)
         command.add_argument("evidence", nargs="?", default=DEFAULT_EVIDENCE)
@@ -38,6 +43,7 @@ def main():
     args = parse_args()
     try:
         from cli import screens
+        from cli.explain import explain
         from cli.menu import menu
         from cli.theme import banner
     except ModuleNotFoundError as err:
@@ -52,6 +58,8 @@ def main():
             return screens.run(args.evidence, args.log, args.examiner)
         if args.command == "verify":
             return screens.verify(args.log)
+        if args.command == "explain":
+            return explain(args.evidence, args.image)
         if args.command == "simulate":
             return screens.simulate(args.evidence)
         return screens.check(args.evidence)

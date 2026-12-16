@@ -1,3 +1,5 @@
 pytsk3
 libewf-python
 rich
+numpy
+pillow

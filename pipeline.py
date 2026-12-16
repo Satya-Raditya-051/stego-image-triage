@@ -6,13 +6,14 @@ Tampilan (folder cli/) memantau proses lewat dua fungsi opsional:
 """
 
 from modules.collect.collect import stream_images_from_disk
+from modules.extract import extract
 from modules.protect import ProtectSession
 
 # Ubah False menjadi True setelah modulnya disambungkan di run_pipeline().
 MODULES = [
     ("Collect", True),
     ("Protect", True),
-    ("Extract", False),
+    ("Extract", True),
     ("Detect", False),
     ("Report", False),
 ]
@@ -27,7 +28,8 @@ def run_pipeline(evidence, log_path, examiner, on_stage=None, on_image=None):
     with ProtectSession(evidence, log_path, examiner) as session:
         on_stage("gambar")
         for record in session.protect(stream_images_from_disk(evidence)):
-            # Modul 3 (Extract) dan Modul 4 (Detect) disambungkan di sini.
+            record = extract(record)  # menambahkan record["features"]
+            # Modul 4 (Detect) disambungkan di sini.
             on_image(record)
         on_stage("hash_akhir")
 

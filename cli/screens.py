@@ -61,15 +61,17 @@ def image_table(records):
     rows = sorted(records, key=lambda record: not record["extension_mismatch"])
     table = Table(border_style="dim", header_style="bold")
     table.add_column("Format")
-    table.add_column("Ukuran", justify="right")
     table.add_column("SHA-256", style="dim")
+    for name in ("Mean", "Variance", "Skew", "Kurt"):
+        table.add_column(name, justify="right")
     table.add_column("File", overflow="fold")
     for record in rows[:MAX_ROWS]:
         name = Text(safe(record["file_path"]))
         if record["extension_mismatch"]:
             name.append("  ⚠ ekstensi tidak cocok", style=WARN)
-        table.add_row(record["detected_format"], f"{record['size_bytes']:,} B",
-                      short(record["sha256"]), name)
+        features = record["features"]
+        numbers = [f"{value:,.2f}" for value in features] if features else ["-"] * 4
+        table.add_row(record["detected_format"], short(record["sha256"]), *numbers, name)
     console.print(table)
     if len(rows) > MAX_ROWS:
         console.print(f"  … dan {len(rows) - MAX_ROWS} gambar lain, lengkapnya di custody log",
@@ -92,7 +94,8 @@ def run(evidence, log_path, examiner):
         def on_image(record):
             # image_bytes tidak disimpan supaya RAM tetap kecil.
             records.append({key: record[key] for key in (
-                "file_path", "detected_format", "size_bytes", "extension_mismatch", "sha256")})
+                "file_path", "detected_format", "extension_mismatch", "sha256",
+                "features", "extract_error")})
             status.update(Text(f"Memproses gambar… {len(records)}  {safe(record['file_path'])}"))
 
         try:
@@ -111,6 +114,12 @@ def run(evidence, log_path, examiner):
         image_table(records)
         console.print()
         console.print(bar_chart("Format gambar", Counter(r["detected_format"] for r in records)))
+    failed = [record for record in records if record["features"] is None]
+    for record in failed[:MAX_ROWS]:
+        console.print(Text(f"⚠ Fitur tidak dihitung: {safe(record['file_path'])} "
+                           f"({safe(record['extract_error'])})", style=WARN))
+    if len(failed) > MAX_ROWS:
+        console.print(f"⚠ … dan {len(failed) - MAX_ROWS} gambar lain", style=WARN)
     for warning in messages.warnings:
         console.print(Text("⚠ " + safe(warning), style=WARN))
     if error:
@@ -124,6 +133,7 @@ def run(evidence, log_path, examiner):
     console.print(box(Text.assemble(
         "SHA-256 awal dan akhir sama\n",
         ("Gambar di-hash  ", "dim"), f"{session.images_hashed}\n",
+        ("Fitur dihitung  ", "dim"), f"{len(records) - len(failed)}\n",
         ("Custody log     ", "dim"), f"{safe(session.log_path)}\n",
         ("Head hash       ", "dim"), session.head_hash,
     ), OK, "✔ BUKTI TIDAK BERUBAH"))
@@ -246,6 +256,7 @@ def check(evidence):
         ("Python 3.8 atau lebih baru", sys.version_info >= (3, 8), True),
         ("pytsk3 (membaca disk image)", installed("pytsk3"), True),
         ("pyewf (membaca E01)", installed("pyewf"), True),
+        ("numpy dan Pillow (Modul 3)", installed("numpy") and installed("PIL"), True),
         (f"File bukti: {safe(evidence)}", os.path.isfile(evidence), True),
         ("zsteg (untuk Modul 5)", shutil.which("zsteg") is not None, False),
     ]
