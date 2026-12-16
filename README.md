@@ -441,3 +441,8 @@ Selama presentasi, tekankan bahwa aplikasi memisahkan **integritas bukti** dari 
 - Report CSV, HTML, thumbnail, dan pembacaan LSB: tersedia.
 - Integrasi `zsteg`: opsional jika binary tersedia di `PATH`.
 - Dukungan satu gambar: tersedia untuk pembacaan pesan LSB melalui `python -m modules.report`; pipeline forensik penuh tetap menggunakan disk image.
+
+## Hasil Report.html
+
+<img width="1600" height="852" alt="WhatsApp Image 2026-12-16 at 15 29 59" src="https://github.com/user-attachments/assets/1dda5cfd-d418-4c23-a155-8aa6a6751a52" />
+
