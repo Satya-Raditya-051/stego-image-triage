@@ -1,0 +1,64 @@
+"""Stego Image Triage.
+
+    python main.py                                   menu interaktif
+    python main.py run evidence.raw --examiner Nama  proses disk image
+    python main.py verify                            periksa custody log
+    python main.py simulate                          simulasi gangguan
+    python main.py check                             cek kesiapan demo
+"""
+
+import argparse
+import getpass
+import sys
+
+DEFAULT_EVIDENCE = "test_data/evidence.raw"
+DEFAULT_LOG = "output/custody.jsonl"
+
+
+def parse_args():
+    parser = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    commands = parser.add_subparsers(dest="command")
+
+    run = commands.add_parser("run", help="proses disk image")
+    run.add_argument("evidence", help="disk image (.raw atau .E01)")
+    run.add_argument("--log", default=DEFAULT_LOG)
+    run.add_argument("--examiner", default=getpass.getuser())
+
+    verify = commands.add_parser("verify", help="periksa custody log")
+    verify.add_argument("--log", default=DEFAULT_LOG)
+
+    for name, text in (("simulate", "simulasi gangguan"), ("check", "cek kesiapan demo")):
+        command = commands.add_parser(name, help=text)
+        command.add_argument("evidence", nargs="?", default=DEFAULT_EVIDENCE)
+    return parser.parse_args()
+
+
+def main():
+    args = parse_args()
+    try:
+        from cli import screens
+        from cli.menu import menu
+        from cli.theme import banner
+    except ModuleNotFoundError as err:
+        print(f"Library '{err.name}' belum terpasang. Jalankan: pip install -r requirements.txt")
+        return 1
+
+    try:
+        if args.command is None:
+            return menu(DEFAULT_EVIDENCE, DEFAULT_LOG)
+        banner()
+        if args.command == "run":
+            return screens.run(args.evidence, args.log, args.examiner)
+        if args.command == "verify":
+            return screens.verify(args.log)
+        if args.command == "simulate":
+            return screens.simulate(args.evidence)
+        return screens.check(args.evidence)
+    except (KeyboardInterrupt, EOFError):
+        print("\nDihentikan.")
+        return 130
+
+
+if __name__ == "__main__":
+    sys.exit(main())
