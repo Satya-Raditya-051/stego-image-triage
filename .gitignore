@@ -1,1 +1,3 @@
 test_data/evidence.raw 
+output/
+__pycache__/
