@@ -4,6 +4,7 @@ import base64
 import io
 import json
 import os
+import tempfile
 import warnings
 from datetime import datetime, timezone
 from html import escape
@@ -16,6 +17,7 @@ from .ranking import is_finding, rank
 
 MAX_TIMELINE = 200
 
+# Warna dan tata letak disimpan di HTML agar laporan bisa dibuka tanpa internet.
 STYLE = """
 :root{--accent:#1793D1;--ok:#2f7d3b;--bad:#b3261e;--warn:#8a5a00;--line:#d9dee3;--soft:#f5f7f9}
 *{box-sizing:border-box}
@@ -70,16 +72,53 @@ def make_thumbnail(image_bytes):
 def _run_entries(log_path, run_id):
     """Entri awal dan akhir dari run ini. Laporan mengambil hash dari log, bukan dari RAM."""
     entries = {}
+    # Baca hanya peristiwa milik pemeriksaan yang sedang dilaporkan.
     with open(log_path, encoding="utf-8") as log_file:
         for line in log_file:
             entry = json.loads(line)
             if entry.get("run_id") == run_id and entry["event"] != "image_hashed":
                 entries[entry["event"]] = entry
+    # Kedua peristiwa wajib ada; laporan parsial tidak boleh tampak sebagai laporan selesai.
+    if "evidence_opened" not in entries or "evidence_verified" not in entries:
+        raise ValueError(f"Custody log tidak lengkap untuk run {run_id}.")
     return entries["evidence_opened"], entries["evidence_verified"]
 
 
 def _number(value, form):
+    # Tanda hubung berarti pengukuran tidak tersedia, bukan nilai nol.
     return "-" if value is None else format(value, form)
+
+
+def _cluster_label(record):
+    """Bedakan status klaster valid dari gambar yang gagal diekstrak."""
+    status = record.get("detection_status")
+    if status == "skipped":
+        return "tidak dikelompokkan"
+    if record.get("is_outlier"):
+        return "outlier"
+    if status == "cluster_promoted":
+        return "klaster baru"
+    return "normal"
+
+
+def _result_label(record):
+    """Tampilkan hasil tanpa menyebut gambar yang belum diuji sebagai bersih."""
+    # Pesan yang benar-benar terbaca mendapat label paling spesifik.
+    if record.get("message_text"):
+        return '<b class="bad">pesan terbaca</b>'
+    # Indikator statistik tetap temuan meskipun isi pesannya tidak terbaca.
+    if record.get("stego_suspected"):
+        return '<b class="bad">indikasi stego</b>'
+    # Hasil negatif hanya berlaku untuk gambar yang benar-benar telah diuji.
+    if record.get("stego_test_supported") is True:
+        return "tidak ada indikasi pada uji ini"
+    # Gambar dengan format atau mode yang tidak didukung perlu alasan eksplisit.
+    if record.get("stego_test_supported") is False:
+        return "uji tidak didukung: " + clean(record.get("stego_test_error"))
+    # Kegagalan ekstraksi fitur berbeda dari gambar normal yang sengaja tidak diuji.
+    if record.get("detection_status") == "skipped":
+        return "belum diuji: fitur tidak tersedia"
+    return "belum diuji: bukan outlier"
 
 
 def _reasons(record):
@@ -144,20 +183,33 @@ def _timeline(findings, opened, verified):
 
 def write_report(records, report_path, log_path, run_id, outliers_only=False):
     """Tulis laporan dari semua record (tanpa image_bytes) dan custody log."""
-    opened, verified = _run_entries(log_path, run_id)
+    # Pastikan sumber data utuh sebelum menyalin isinya ke laporan.
     log_check = verify_log(log_path)
+    if not log_check.ok:
+        raise ValueError(f"Custody log bermasalah: {log_check.error}")
+    opened, verified = _run_entries(log_path, run_id)
+    if not verified.get("completed") or not verified.get("unchanged"):
+        raise ValueError("Pemeriksaan belum selesai atau bukti berubah; laporan ditolak.")
+    # Hitung semua kategori dari seluruh gambar, bukan hanya dari temuan.
     findings = rank(record for record in records if is_finding(record))
     readable = sum(bool(record.get("message_text")) for record in findings)
     tested = sum(bool(record.get("stego_test_supported")) for record in records)
     outliers = sum(bool(record.get("is_outlier")) for record in records)
+    unsupported = sum(record.get("stego_test_supported") is False for record in records)
+    not_tested = len(records) - tested - unsupported
 
+    # Kesimpulan harus menyebut cakupan; nol temuan tidak berarti semua gambar bersih.
     if findings:
         conclusion = (f"{len(findings)} dari {len(records)} gambar perlu diperiksa lebih lanjut. "
                       f"Pesan terbaca pada {readable} gambar.")
+    elif tested == 0:
+        conclusion = "Tidak ada gambar yang berhasil diuji stego; belum dapat disimpulkan ada atau tidaknya indikasi."
     else:
         conclusion = f"Tidak ada indikasi pesan pada {tested} gambar yang diuji."
+    # Kartu ringkas memperlihatkan jumlah gambar yang tidak mendapatkan uji stego.
     facts = "".join(f"<div><b>{value}</b>{label}</div>" for value, label in (
         (len(records), "gambar ditemukan"), (tested, "diuji stego"), (outliers, "outlier"),
+        (unsupported, "uji tidak didukung"), (not_tested, "belum diuji"),
         (len(findings), "temuan"), (readable, "pesan terbaca")))
     unchanged = verified["unchanged"]
     hashes = _table(("File bukti", "Ukuran", "SHA-256 sebelum", "SHA-256 sesudah"), [
@@ -176,12 +228,10 @@ def write_report(records, report_path, log_path, run_id, outliers_only=False):
 
     everything = _table(("File", "Format", "Klaster", "RS", "Chi² p", "Hasil"), [
         (clean(record["file_path"]), clean(record["detected_format"]),
-         "outlier" if record.get("is_outlier") else "normal",
+         _cluster_label(record),
          _number(record.get("rs_rate"), ".0%"),
          _number(record.get("chi_square_p_value"), ".3f"),
-         '<b class="bad">temuan</b>' if is_finding(record)
-         else "tidak ada indikasi" if record.get("stego_test_supported")
-         else "tidak diuji: " + clean(record.get("stego_test_error") or "bukan outlier"))
+         _result_label(record))
         for record in records])
     mode = ("hanya outlier DenStream" if outliers_only
             else "outlier DenStream, ditambah semua gambar lain sebagai pemeriksaan tambahan")
@@ -218,6 +268,17 @@ UTC.</p>
 """
     report_path = os.path.abspath(report_path)
     os.makedirs(os.path.dirname(report_path), exist_ok=True)
-    with open(report_path, "w", encoding="utf-8", errors="replace") as file:
-        file.write(page)
+    # Tulis ke file sementara dahulu: laporan lama tetap utuh bila penulisan gagal.
+    temporary_path = None
+    try:
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", errors="replace",
+                                         dir=os.path.dirname(report_path), suffix=".tmp",
+                                         delete=False) as file:
+            temporary_path = file.name
+            file.write(page)
+        # Penggantian dalam folder yang sama bersifat atomik pada sistem berkas umum.
+        os.replace(temporary_path, report_path)
+    finally:
+        if temporary_path and os.path.exists(temporary_path):
+            os.unlink(temporary_path)
     return report_path
