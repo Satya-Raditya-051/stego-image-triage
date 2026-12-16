@@ -156,7 +156,38 @@ class ReportTest(unittest.TestCase):
         self.assertIn(session.head_hash, page)
 
     def test_empty_report(self):
-        self.assertIn("Tidak ada indikasi pesan", self.report([])[0])
+        # Tanpa gambar yang diuji, laporan tidak boleh menyimpulkan bukti bersih.
+        self.assertIn("Tidak ada gambar yang berhasil diuji", self.report([])[0])
+
+    def test_report_distinguishes_untested_unsupported_and_skipped(self):
+        # Ketiga status ini berbeda dan harus tampak berbeda di tabel laporan.
+        records = [
+            {"file_path": "/a.jpg", "detected_format": "JPEG",
+             "stego_test_supported": False, "stego_test_error": "format JPEG tidak didukung",
+             "detection_status": "inlier", "is_outlier": False},
+            {"file_path": "/b.png", "detected_format": "PNG",
+             "stego_test_supported": None, "detection_status": "inlier", "is_outlier": False},
+            {"file_path": "/c.png", "detected_format": "PNG",
+             "stego_test_supported": None, "detection_status": "skipped", "is_outlier": None},
+        ]
+        page, _ = self.report(records)
+        self.assertIn("uji tidak didukung: format JPEG tidak didukung", page)
+        self.assertIn("belum diuji: bukan outlier", page)
+        self.assertIn("belum diuji: fitur tidak tersedia", page)
+        self.assertIn("tidak dikelompokkan", page)
+        self.assertIn("2</b>belum diuji", page)
+
+    def test_incomplete_run_does_not_overwrite_previous_report(self):
+        # Laporan lama harus tetap ada jika run yang diminta tidak lengkap.
+        report_path = self.path("report.html")
+        with open(report_path, "w", encoding="utf-8") as file:
+            file.write("laporan lama")
+        with ProtectSession(self.path("bukti.raw"), self.path("log.jsonl"), "Penguji") as session:
+            pass
+        with self.assertRaisesRegex(ValueError, "belum selesai"):
+            write_report([], report_path, self.path("log.jsonl"), session.run_id)
+        with open(report_path, encoding="utf-8") as file:
+            self.assertEqual(file.read(), "laporan lama")
 
     def test_rank(self):
         records = [{"n": 1, "stego_suspected": True, "rs_rate": 0.2},
